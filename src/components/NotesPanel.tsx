@@ -169,6 +169,11 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
           visibleNotes.map((note) => {
             const isSelected = note.id === activeNoteId;
             const isEditing = editingId === note.id;
+            const pageMarkerNum =
+              notes
+                .filter((n) => n.pageNumber === note.pageNumber)
+                .sort((a, b) => a.yPercent - b.yPercent)
+                .findIndex((n) => n.id === note.id) + 1;
 
             return (
               <div
@@ -219,6 +224,8 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
                   <div>
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 text-xs font-mono-tabular text-slate-500 dark:text-slate-400">
+                        <span className="font-semibold text-amber-700 dark:text-amber-400">#{pageMarkerNum}</span>
+                        <span aria-hidden="true">·</span>
                         {pageCount > 1 && (
                           <>
                             <span>Page {note.pageNumber}</span>
@@ -233,7 +240,13 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
                             <span aria-hidden="true">·</span>
                           </>
                         )}
-                        <span>{Math.round(note.yPercent)}% down</span>
+                        {note.stitchNumber !== null && (
+                          <>
+                            <span>St {note.stitchNumber}</span>
+                            <span aria-hidden="true">·</span>
+                          </>
+                        )}
+                        <span>{Math.round(note.yPercent)}%</span>
                       </div>
 
                       <div className="flex items-center gap-0.5">

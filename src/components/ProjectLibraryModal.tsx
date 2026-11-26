@@ -198,6 +198,11 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
             );
           })}
         </div>
+
+        <div className="px-5 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400">
+          <span>Rowline · Build {__APP_BUILD__}</span>
+          <span>Offline Local Storage</span>
+        </div>
       </div>
     </div>
   );

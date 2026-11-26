@@ -5,8 +5,26 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
+function loadBuildInfo(): { buildNumber: number; builtAt: string } {
+  try {
+    const raw = fs.readFileSync(path.resolve(__dirname, 'build-info.json'), 'utf8');
+    const parsed = JSON.parse(raw);
+    return {
+      buildNumber: typeof parsed.buildNumber === 'number' ? parsed.buildNumber : 1,
+      builtAt: typeof parsed.builtAt === 'string' ? parsed.builtAt : '',
+    };
+  } catch {
+    return { buildNumber: 1, builtAt: '' };
+  }
+}
+
 export default defineConfig(() => {
+  const buildInfo = loadBuildInfo();
   return {
+    define: {
+      __APP_BUILD__: JSON.stringify(buildInfo.buildNumber),
+      __APP_BUILD_TIME__: JSON.stringify(buildInfo.builtAt),
+    },
     plugins: [
       react(),
       tailwindcss(),
@@ -107,6 +125,11 @@ export default defineConfig(() => {
       alias: {
         '@': path.resolve(__dirname, '.'),
       },
+    },
+    preview: {
+      host: '0.0.0.0',
+      port: 3000,
+      allowedHosts: true as const,
     },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.

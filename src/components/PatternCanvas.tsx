@@ -8,6 +8,8 @@ import {
   GripHorizontal,
   GripVertical,
   Lock,
+  MapPin,
+  MessageSquareText,
   MoveHorizontal,
   MoveVertical,
   Unlock,
@@ -101,6 +103,8 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
 
   const [zoom, setZoom] = useState(1);
   const [tapToPlace, setTapToPlace] = useState(false);
+  const [showNoteMarkers, setShowNoteMarkers] = useState(true);
+  const [hoveredNoteId, setHoveredNoteId] = useState<string | null>(null);
   const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [containerWidth, setContainerWidth] = useState(720);
   const [pdfAspectRatio, setPdfAspectRatio] = useState<number>(8.5 / 11);
@@ -281,7 +285,9 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
   };
 
   const palette = CURSOR_PALETTE[cursor.color] || CURSOR_PALETTE.amber;
-  const pageNotes = notes.filter((n) => n.pageNumber === currentPage);
+  const pageNotes = notes
+    .filter((n) => n.pageNumber === currentPage)
+    .sort((a, b) => a.yPercent - b.yPercent);
   const displayWidth = Math.min(1100, containerWidth) * zoom;
 
   return (
@@ -378,6 +384,21 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
 
           <button
             type="button"
+            onClick={() => setShowNoteMarkers((v) => !v)}
+            aria-pressed={showNoteMarkers}
+            className={`inline-flex items-center gap-1.5 min-h-[36px] px-2.5 py-1.5 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+              showNoteMarkers
+                ? 'border-amber-500/35 bg-amber-50 text-amber-800 dark:border-amber-400/35 dark:bg-amber-950/50 dark:text-amber-300'
+                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+            }`}
+            title="Show or hide note markers on the pattern"
+          >
+            <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">Markers</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setTapToPlace((v) => !v)}
             aria-pressed={tapToPlace}
             disabled={cursor.locked}
@@ -406,6 +427,13 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
             {cursor.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
             <span>{cursor.locked ? 'Locked' : 'Lock'}</span>
           </button>
+
+          <span
+            className="pl-1.5 text-[11px] font-mono-tabular text-slate-400 dark:text-slate-500 whitespace-nowrap select-none"
+            title={__APP_BUILD_TIME__ ? `Built ${__APP_BUILD_TIME__}` : undefined}
+          >
+            b{__APP_BUILD__}
+          </span>
         </div>
       </div>
 
@@ -454,30 +482,104 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
               />
             ) : null}
 
-            {/* Right-Edge Margin Note Pins */}
-            {pageNotes.map((note, idx) => {
-              const isSelected = note.id === activeNoteId;
-              return (
-                <button
-                  key={note.id}
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onSelectNote(note);
-                  }}
-                  style={{ top: `${note.yPercent}%` }}
-                  title={note.text}
-                  aria-label={`Jump to note ${idx + 1}: ${note.text.slice(0, 40)}`}
-                  className={`absolute right-0 translate-x-1/2 -translate-y-1/2 z-20 min-w-[28px] h-7 px-1.5 rounded-md font-mono-tabular text-[11px] font-bold shadow-sm border transition-transform cursor-pointer flex items-center justify-center ${
-                    isSelected
-                      ? 'bg-[#0F5C6E] text-white border-white scale-110 dark:bg-sky-500 dark:text-slate-950'
-                      : 'bg-white text-slate-800 border-slate-300 hover:border-[#0F5C6E] dark:bg-slate-800 dark:text-slate-100 dark:border-slate-600'
-                  }`}
-                >
-                  {note.rowNumber !== null ? `R${note.rowNumber}` : `#${idx + 1}`}
-                </button>
-              );
-            })}
+            {/* On-Pattern Coordinate Markers & Right-Edge Margin Pins */}
+            {showNoteMarkers &&
+              pageNotes.map((note, idx) => {
+                const isSelected = note.id === activeNoteId;
+                const isHovered = note.id === hoveredNoteId;
+                const coordX = Math.max(2, Math.min(98, note.xPercent ?? 50));
+                const coordY = Math.max(2, Math.min(98, note.yPercent));
+
+                return (
+                  <React.Fragment key={note.id}>
+                    {/* Dashed leader connecting exact coordinate marker to right-edge margin pin when focused */}
+                    {(isSelected || isHovered) && (
+                      <div
+                        aria-hidden="true"
+                        style={{
+                          top: `${coordY}%`,
+                          left: `${coordX}%`,
+                          width: `${100 - coordX}%`,
+                        }}
+                        className="absolute h-0 -translate-y-1/2 border-t border-dashed border-[#0F5C6E]/60 dark:border-sky-400/60 z-15 pointer-events-none"
+                      />
+                    )}
+
+                    {/* Exact Coordinate Marker on the Pattern */}
+                    <div
+                      style={{ left: `${coordX}%`, top: `${coordY}%` }}
+                      className="absolute -translate-x-1/2 -translate-y-1/2 z-20"
+                    >
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectNote(note);
+                        }}
+                        onMouseEnter={() => setHoveredNoteId(note.id)}
+                        onMouseLeave={() => setHoveredNoteId((prev) => (prev === note.id ? null : prev))}
+                        onFocus={() => setHoveredNoteId(note.id)}
+                        onBlur={() => setHoveredNoteId((prev) => (prev === note.id ? null : prev))}
+                        aria-label={`Note ${idx + 1}${note.rowNumber !== null ? ` at Row ${note.rowNumber}` : ''}: ${note.text}`}
+                        className="min-w-[44px] min-h-[44px] flex items-center justify-center cursor-pointer group focus:outline-none"
+                      >
+                        <span
+                          className={`relative w-7 h-7 rounded-full border-2 border-white dark:border-slate-900 shadow-md flex items-center justify-center transition-transform duration-150 ${
+                            isSelected
+                              ? 'bg-[#0F5C6E] text-white scale-110 ring-4 ring-[#0F5C6E]/25 dark:bg-sky-400 dark:text-slate-950 dark:ring-sky-400/25'
+                              : isHovered
+                              ? 'bg-amber-600 text-white scale-110'
+                              : 'bg-amber-500 text-white group-hover:scale-105'
+                          }`}
+                        >
+                          <MessageSquareText className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span className="absolute -top-1.5 -right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-slate-900 dark:bg-white text-white dark:text-slate-900 font-mono-tabular text-[9px] font-bold leading-none flex items-center justify-center border border-white dark:border-slate-900">
+                            {idx + 1}
+                          </span>
+                        </span>
+                      </button>
+
+                      {/* Hover / Focus Note Preview Popover */}
+                      {isHovered && (
+                        <div
+                          role="tooltip"
+                          className="pointer-events-none absolute left-1/2 -translate-x-1/2 bottom-full mb-1 w-52 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-2.5 shadow-lg z-30 text-left"
+                        >
+                          <p className="text-[11px] font-mono-tabular font-semibold text-[#0F5C6E] dark:text-sky-400">
+                            #{idx + 1}
+                            {note.rowNumber !== null ? ` · Row ${note.rowNumber}` : ''}
+                            {note.stitchNumber !== null ? ` · St ${note.stitchNumber}` : ''}
+                          </p>
+                          <p className="mt-1 text-xs text-slate-700 dark:text-slate-200 line-clamp-2 leading-snug">
+                            {note.text}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Right-Edge Margin Anchor Pin */}
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectNote(note);
+                      }}
+                      onMouseEnter={() => setHoveredNoteId(note.id)}
+                      onMouseLeave={() => setHoveredNoteId((prev) => (prev === note.id ? null : prev))}
+                      style={{ top: `${coordY}%` }}
+                      title={note.text}
+                      aria-label={`Jump to margin note ${idx + 1}: ${note.text.slice(0, 40)}`}
+                      className={`absolute right-0 translate-x-1/2 -translate-y-1/2 z-20 min-w-[28px] h-7 px-1.5 rounded-md font-mono-tabular text-[11px] font-bold shadow-sm border transition-transform cursor-pointer flex items-center justify-center ${
+                        isSelected || isHovered
+                          ? 'bg-[#0F5C6E] text-white border-white scale-110 dark:bg-sky-400 dark:text-slate-950'
+                          : 'bg-white text-slate-800 border-slate-300 hover:border-[#0F5C6E] dark:bg-slate-800 dark:text-slate-100 dark:border-slate-600'
+                      }`}
+                    >
+                      {note.rowNumber !== null ? `R${note.rowNumber}` : `#${idx + 1}`}
+                    </button>
+                  </React.Fragment>
+                );
+              })}
 
             {/* Horizontal Row Cursor */}
             {cursor.showHorizontal && (
