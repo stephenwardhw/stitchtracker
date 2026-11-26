@@ -19,9 +19,9 @@ const { buildNumber, builtAt } = readBuildInfo();
 module.exports = {
   apps: [
     {
-      name: `rowline-b${buildNumber}`,
+      name: 'stitch',
       script: './node_modules/vite/bin/vite.js',
-      args: 'preview --port 3000 --host 0.0.0.0',
+      args: 'preview --port 3006 --host 0.0.0.0',
       cwd: __dirname,
       instances: 1,
       exec_mode: 'fork',
@@ -30,7 +30,7 @@ module.exports = {
       max_memory_restart: '512M',
       env: {
         NODE_ENV: 'production',
-        PORT: '3000',
+        PORT: '3006',
         BUILD_NUMBER: String(buildNumber),
         BUILT_AT: builtAt,
       },
