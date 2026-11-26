@@ -351,7 +351,10 @@ function drawMarginForPage(
   return addedPages;
 }
 
-export async function exportAnnotatedPdf(project: PatternProject): Promise<void> {
+export async function exportAnnotatedPdf(
+  project: PatternProject,
+  customFileName?: string
+): Promise<string> {
   let pdfDoc: PDFDocument;
 
   if (project.sourceType === 'pdf') {
@@ -460,13 +463,23 @@ export async function exportAnnotatedPdf(project: PatternProject): Promise<void>
   const outBytes = await pdfDoc.save();
   const blob = new Blob([outBytes.buffer as ArrayBuffer], { type: 'application/pdf' });
   const url = URL.createObjectURL(blob);
-  const safeName = project.name.replace(/[^a-z0-9-_]+/gi, '_').replace(/^_+|_+$/g, '') || 'knitting-pattern';
+
+  const fallbackBase =
+    (project.name.replace(/[^a-z0-9-_]+/gi, '_').replace(/^_+|_+$/g, '') || 'knitting-pattern') +
+    '-annotated';
+  const requestedBase = (customFileName || '')
+    .trim()
+    .replace(/\.pdf$/i, '')
+    .replace(/[<>:"/\\|?*\x00-\x1F]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  const finalFileName = `${requestedBase || fallbackBase}.pdf`;
 
   const anchor = document.createElement('a');
   anchor.href = url;
-  anchor.download = `${safeName}-annotated.pdf`;
+  anchor.download = finalFileName;
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
+  return finalFileName;
 }

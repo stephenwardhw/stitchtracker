@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { CounterPanel } from './components/CounterPanel';
+import { ExportPdfModal } from './components/ExportPdfModal';
 import { NotesPanel } from './components/NotesPanel';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PatternCanvas } from './components/PatternCanvas';
@@ -55,6 +56,7 @@ export default function App() {
   const [rightRailMode, setRightRailMode] = useState<RightRailMode>('split');
   const [mobileSheet, setMobileSheet] = useState<MobileSheet>('none');
   const [isLibraryOpen, setIsLibraryOpen] = useState(false);
+  const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState(false);
   const [toast, setToast] = useState<{ message: string; tone: 'info' | 'error' } | null>(null);
@@ -387,12 +389,18 @@ export default function App() {
     [updateActiveProject]
   );
 
-  const handleExportPdf = async () => {
+  const handleExportPdf = () => {
+    if (!activeProject || isExporting) return;
+    setIsExportModalOpen(true);
+  };
+
+  const handleConfirmExportPdf = async (fileName: string) => {
     if (!activeProject || isExporting) return;
     setIsExporting(true);
     try {
-      await exportAnnotatedPdf(activeProject);
-      showToast('Annotated PDF downloaded with side margin notes.');
+      const savedName = await exportAnnotatedPdf(activeProject, fileName);
+      setIsExportModalOpen(false);
+      showToast(`Saved ${savedName} with side margin notes.`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'PDF export failed.', 'error');
     } finally {
@@ -808,6 +816,17 @@ export default function App() {
         onUploadFile={handleUploadFile}
         onDeleteProject={handleDeleteProject}
         onRenameProject={handleRenameProject}
+      />
+
+      {/* Export PDF Filename Prompt Modal */}
+      <ExportPdfModal
+        isOpen={isExportModalOpen}
+        defaultFileName={`${activeProject.name.replace(/\.pdf$/i, '')}-annotated`}
+        noteCount={activeProject.notes.length}
+        pageCount={activeProject.pageCount}
+        isExporting={isExporting}
+        onClose={() => setIsExportModalOpen(false)}
+        onConfirm={handleConfirmExportPdf}
       />
 
       {/* Toast Notification */}

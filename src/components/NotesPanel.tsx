@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Check, Crosshair, FileDown, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { PatternNote } from '../types/pattern';
 
@@ -41,6 +41,15 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState('');
   const [editRowStr, setEditRowStr] = useState('');
+  const noteRefs = useRef<Record<string, HTMLDivElement | null>>({});
+
+  useEffect(() => {
+    if (!activeNoteId) return;
+    const el = noteRefs.current[activeNoteId];
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [activeNoteId]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -178,8 +187,13 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
             return (
               <div
                 key={note.id}
+                ref={(el) => {
+                  noteRefs.current[note.id] = el;
+                }}
                 className={`p-4 transition-colors ${
-                  isSelected ? 'bg-[#0F5C6E]/6 dark:bg-sky-500/10' : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/40'
+                  isSelected
+                    ? 'bg-[#0F5C6E]/8 dark:bg-sky-500/12 ring-1 ring-inset ring-[#0F5C6E]/35 dark:ring-sky-400/35'
+                    : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/40'
                 }`}
               >
                 {isEditing ? (

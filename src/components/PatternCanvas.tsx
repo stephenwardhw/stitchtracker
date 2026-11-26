@@ -508,19 +508,20 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
                     {/* Exact Coordinate Marker on the Pattern */}
                     <div
                       style={{ left: `${coordX}%`, top: `${coordY}%` }}
-                      className="absolute -translate-x-1/2 -translate-y-1/2 z-20"
+                      className="absolute -translate-x-1/2 -translate-y-1/2 z-30"
                     >
                       <button
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
+                          setHoveredNoteId(null);
                           onSelectNote(note);
                         }}
                         onMouseEnter={() => setHoveredNoteId(note.id)}
                         onMouseLeave={() => setHoveredNoteId((prev) => (prev === note.id ? null : prev))}
                         onFocus={() => setHoveredNoteId(note.id)}
                         onBlur={() => setHoveredNoteId((prev) => (prev === note.id ? null : prev))}
-                        aria-label={`Note ${idx + 1}${note.rowNumber !== null ? ` at Row ${note.rowNumber}` : ''}: ${note.text}`}
+                        aria-label={`Focus note ${idx + 1}${note.rowNumber !== null ? ` at Row ${note.rowNumber}` : ''}: ${note.text}`}
                         className="min-w-[44px] min-h-[44px] flex items-center justify-center cursor-pointer group focus:outline-none"
                       >
                         <span
@@ -543,7 +544,7 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
                       {isHovered && (
                         <div
                           role="tooltip"
-                          className="pointer-events-none absolute left-1/2 -translate-x-1/2 bottom-full mb-1 w-52 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-2.5 shadow-lg z-30 text-left"
+                          className="pointer-events-none absolute left-1/2 -translate-x-1/2 bottom-full mb-1 w-52 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-2.5 shadow-lg z-40 text-left"
                         >
                           <p className="text-[11px] font-mono-tabular font-semibold text-[#0F5C6E] dark:text-sky-400">
                             #{idx + 1}
@@ -562,6 +563,7 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
+                        setHoveredNoteId(null);
                         onSelectNote(note);
                       }}
                       onMouseEnter={() => setHoveredNoteId(note.id)}
@@ -569,7 +571,7 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
                       style={{ top: `${coordY}%` }}
                       title={note.text}
                       aria-label={`Jump to margin note ${idx + 1}: ${note.text.slice(0, 40)}`}
-                      className={`absolute right-0 translate-x-1/2 -translate-y-1/2 z-20 min-w-[28px] h-7 px-1.5 rounded-md font-mono-tabular text-[11px] font-bold shadow-sm border transition-transform cursor-pointer flex items-center justify-center ${
+                      className={`absolute right-0 translate-x-1/2 -translate-y-1/2 z-30 min-w-[28px] h-7 px-1.5 rounded-md font-mono-tabular text-[11px] font-bold shadow-sm border transition-transform cursor-pointer flex items-center justify-center ${
                         isSelected || isHovered
                           ? 'bg-[#0F5C6E] text-white border-white scale-110 dark:bg-sky-400 dark:text-slate-950'
                           : 'bg-white text-slate-800 border-slate-300 hover:border-[#0F5C6E] dark:bg-slate-800 dark:text-slate-100 dark:border-slate-600'
