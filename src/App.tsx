@@ -2,16 +2,19 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   FileDown,
   FolderOpen,
-  LogOut,
   MessageSquareText,
   Minus,
   Moon,
   Plus,
+  ShieldCheck,
   SlidersHorizontal,
   Sun,
   Upload,
+  User,
   X,
 } from 'lucide-react';
+import { AccountSecurityModal } from './components/AccountSecurityModal';
+import { AdminDashboard } from './components/AdminDashboard';
 import { AuthScreen } from './components/AuthScreen';
 import { CounterPanel } from './components/CounterPanel';
 import { ExportPdfModal } from './components/ExportPdfModal';
@@ -20,6 +23,7 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { PatternCanvas } from './components/PatternCanvas';
 import { ProjectLibraryModal } from './components/ProjectLibraryModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { useAutoSavePattern } from './hooks/useAutoSavePattern';
 import {
   AuthUser,
   CounterState,
@@ -33,9 +37,8 @@ import {
   deletePatternOnServer,
   fetchPatternBinary,
   fetchServerPatterns,
-  getCurrentUser,
+  getSessionStatus,
   logoutAccount,
-  savePatternStateToServer,
   ServerPatternSummary,
   setActivePatternOnServer,
   updatePatternMetaOnServer,
@@ -89,25 +92,37 @@ function mergeSummaryWithCache(
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [hasAdmin, setHasAdmin] = useState<boolean>(true);
+  const [requiresSetupCode, setRequiresSetupCode] = useState<boolean>(false);
+  const [routePath, setRoutePath] = useState<string>(() => window.location.pathname);
   const [projects, setProjects] = useState<PatternProject[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string>('');
   const [isInitializing, setIsInitializing] = useState(true);
   const [isLoadingFile, setIsLoadingFile] = useState(false);
-  const [syncStatus, setSyncStatus] = useState<'synced' | 'saving' | 'offline'>('synced');
+  const [dirtyRevision, setDirtyRevision] = useState(0);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => getStoredTheme());
   const [rightRailMode, setRightRailMode] = useState<RightRailMode>('split');
   const [mobileSheet, setMobileSheet] = useState<MobileSheet>('none');
   const [isLibraryOpen, setIsLibraryOpen] = useState(false);
+  const [isAccountOpen, setIsAccountOpen] = useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState(false);
   const [toast, setToast] = useState<{ message: string; tone: 'info' | 'error' } | null>(null);
 
   const quickUploadRef = useRef<HTMLInputElement>(null);
-  const saveTimerRef = useRef<number | null>(null);
-  const dirtyProjectRef = useRef<PatternProject | null>(null);
   const activeProjectIdRef = useRef<string>('');
   const currentUserRef = useRef<AuthUser | null>(null);
+
+  const activeProject = projects.find((p) => p.id === activeProjectId) || projects[0] || null;
+
+  const { syncStatus, hasUnsavedChanges, syncPendingNow, markSynced, markOffline } =
+    useAutoSavePattern({
+      userId: currentUser?.id ?? null,
+      project: activeProject,
+      dirtyRevision,
+      idleDelayMs: 2500,
+    });
 
   useEffect(() => {
     activeProjectIdRef.current = activeProjectId;
@@ -116,6 +131,28 @@ export default function App() {
   useEffect(() => {
     currentUserRef.current = currentUser;
   }, [currentUser]);
+
+  // Sync browser back/forward navigation between / and /admin
+  useEffect(() => {
+    const onPopState = () => {
+      setRoutePath(window.location.pathname);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const navigateTo = useCallback(
+    async (targetPath: '/' | '/admin') => {
+      if (targetPath === '/admin') {
+        await syncPendingNow();
+      }
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({}, '', targetPath);
+        setRoutePath(targetPath);
+      }
+    },
+    [syncPendingNow]
+  );
 
   // Sync dark mode class on <html>
   useEffect(() => {
@@ -217,13 +254,13 @@ export default function App() {
             }
             preferredId = lastActivePatternId || getStoredActiveProjectId(user.id);
           }
-          setSyncStatus('synced');
+          markSynced();
         } catch {
           // Offline fallback using user's cached IndexedDB patterns
           if (cachedList.length > 0) {
             mergedProjects = cachedList;
             preferredId = getStoredActiveProjectId(user.id);
-            setSyncStatus('offline');
+            markOffline();
           } else {
             throw new Error('Could not reach server to load your patterns.');
           }
@@ -245,7 +282,7 @@ export default function App() {
         setIsInitializing(false);
       }
     },
-    [ensureBinaryLoaded, showToast]
+    [ensureBinaryLoaded, markOffline, markSynced, showToast]
   );
 
   // Initial session check on mount
@@ -253,11 +290,13 @@ export default function App() {
     let cancelled = false;
     (async () => {
       try {
-        const user = await getCurrentUser();
+        const session = await getSessionStatus();
         if (cancelled) return;
-        if (user) {
-          setCurrentUser(user);
-          await loadUserWorkspace(user);
+        setHasAdmin(session.hasAdmin);
+        setRequiresSetupCode(session.requiresSetupCode);
+        if (session.user) {
+          setCurrentUser(session.user);
+          await loadUserWorkspace(session.user);
         } else {
           setIsInitializing(false);
         }
@@ -273,36 +312,10 @@ export default function App() {
     };
   }, [loadUserWorkspace]);
 
-  // Flush pending per-pattern state to server when tab hides/closes
-  const flushDirtyState = useCallback(async (keepalive = false) => {
-    const dirty = dirtyProjectRef.current;
-    if (!dirty) return;
-    dirtyProjectRef.current = null;
-    try {
-      await savePatternStateToServer(
-        dirty.id,
-        {
-          currentPage: dirty.currentPage,
-          pageCount: dirty.pageCount,
-          cursor: dirty.cursor,
-          counters: dirty.counters,
-          notes: dirty.notes,
-        },
-        keepalive
-      );
-      setSyncStatus('synced');
-    } catch {
-      dirtyProjectRef.current = dirty;
-      setSyncStatus('offline');
-    }
-  }, []);
-
+  // Pull fresh cross-device updates when returning to this tab without pending local edits
   useEffect(() => {
     const handleVisibility = () => {
-      if (document.visibilityState === 'hidden') {
-        flushDirtyState(true);
-      } else if (document.visibilityState === 'visible' && currentUserRef.current && !dirtyProjectRef.current) {
-        // Refresh from server when switching back to this device so cross-device changes appear
+      if (document.visibilityState === 'visible' && currentUserRef.current && !hasUnsavedChanges()) {
         fetchServerPatterns()
           .then(({ patterns }) => {
             setProjects((prev) => {
@@ -319,55 +332,36 @@ export default function App() {
                 return mergeSummaryWithCache(summary, existing);
               });
             });
-            setSyncStatus('synced');
+            markSynced();
           })
           .catch(() => {});
       }
     };
-    const handlePageHide = () => {
-      flushDirtyState(true);
-    };
     document.addEventListener('visibilitychange', handleVisibility);
-    window.addEventListener('pagehide', handlePageHide);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility);
-      window.removeEventListener('pagehide', handlePageHide);
     };
-  }, [flushDirtyState]);
-
-  const activeProject = projects.find((p) => p.id === activeProjectId) || projects[0] || null;
+  }, [hasUnsavedChanges, markSynced]);
 
   const updateActiveProject = useCallback(
     (updater: (prev: PatternProject) => PatternProject) => {
-      const user = currentUserRef.current;
+      if (!currentUserRef.current) return;
       const targetId = activeProjectIdRef.current;
-      if (!user) return;
 
       setProjects((prev) => {
         const current = prev.find((p) => p.id === targetId) || prev[0];
         if (!current) return prev;
         const next = { ...updater(current), updatedAt: Date.now() };
-        dirtyProjectRef.current = next;
-        setSyncStatus('saving');
-        cacheProjectForUser(user.id, next).catch(() => {});
-
-        if (saveTimerRef.current) {
-          window.clearTimeout(saveTimerRef.current);
-        }
-        saveTimerRef.current = window.setTimeout(() => {
-          flushDirtyState(false);
-        }, 350);
-
         return prev.map((p) => (p.id === next.id ? next : p));
       });
+      setDirtyRevision((r) => r + 1);
     },
-    [flushDirtyState]
+    []
   );
 
   const handleSelectProject = async (id: string) => {
     const user = currentUserRef.current;
     if (!user) return;
-    await flushDirtyState(false);
     setActiveProjectId(id);
     setStoredActiveProjectId(user.id, id);
     setActiveNoteId(null);
@@ -431,7 +425,7 @@ export default function App() {
     setActiveProjectId(newProject.id);
     setStoredActiveProjectId(user.id, newProject.id);
     setActiveNoteId(null);
-    setSyncStatus('synced');
+    markSynced();
     showToast(`Saved "${cleanName}" to your library.`);
   };
 
@@ -479,12 +473,18 @@ export default function App() {
   };
 
   const handleLogout = async () => {
-    await flushDirtyState(false);
+    await syncPendingNow();
     await logoutAccount();
     setCurrentUser(null);
     setProjects([]);
     setActiveProjectId('');
     setActiveNoteId(null);
+    setIsAccountOpen(false);
+    setIsLibraryOpen(false);
+    if (window.location.pathname !== '/') {
+      window.history.replaceState({}, '', '/');
+      setRoutePath('/');
+    }
   };
 
   const handleCursorChange = useCallback(
@@ -724,8 +724,31 @@ export default function App() {
         <AuthScreen
           onAuthenticated={(user) => {
             setCurrentUser(user);
+            if (user.role === 'admin') {
+              setHasAdmin(true);
+            }
             loadUserWorkspace(user);
           }}
+        />
+        <OfflineIndicator />
+      </>
+    );
+  }
+
+  const isAdminRoute = routePath === '/admin' || routePath.startsWith('/admin/');
+  if (isAdminRoute) {
+    return (
+      <>
+        <AdminDashboard
+          currentUser={currentUser}
+          hasAdmin={hasAdmin}
+          requiresSetupCode={requiresSetupCode}
+          theme={theme}
+          onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+          onUserUpdated={(updated) => setCurrentUser(updated)}
+          onAdminClaimed={() => setHasAdmin(true)}
+          onBackToStudio={() => void navigateTo('/')}
+          onLogout={handleLogout}
         />
         <OfflineIndicator />
       </>
@@ -792,13 +815,24 @@ export default function App() {
             <span className="hidden md:inline">{theme === 'light' ? 'Low Light' : 'Daylight'}</span>
           </button>
 
+          {currentUser.role === 'admin' && (
+            <button
+              type="button"
+              onClick={() => void navigateTo('/admin')}
+              className="hidden sm:inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Admin</span>
+            </button>
+          )}
+
           <button
             type="button"
-            onClick={handleLogout}
-            title={`Signed in as @${currentUser.username} · Sign out`}
+            onClick={() => setIsAccountOpen(true)}
+            title={`Account settings for @${currentUser.username}`}
             className="hidden md:inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+            <User className="w-3.5 h-3.5" aria-hidden="true" />
             <span>@{currentUser.username}</span>
           </button>
         </nav>
@@ -897,11 +931,13 @@ export default function App() {
           <div className="px-4 py-1.5 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between text-[11px] font-mono-tabular text-slate-400 dark:text-slate-500">
             <span>@{currentUser.username}</span>
             <span>
-              {syncStatus === 'saving'
-                ? 'Syncing state...'
+              {syncStatus === 'pending'
+                ? 'Auto-saving...'
+                : syncStatus === 'saving'
+                ? 'Syncing...'
                 : syncStatus === 'offline'
-                ? 'Saved offline'
-                : 'Synced across devices'}
+                ? 'Offline · Saved locally'
+                : 'Synced'}
             </span>
           </div>
 
@@ -1123,6 +1159,19 @@ export default function App() {
         onDeleteProject={handleDeleteProject}
         onRenameProject={handleRenameProject}
         onUpdateSharing={handleUpdateSharing}
+        onOpenAccount={() => setIsAccountOpen(true)}
+        onOpenAdmin={() => void navigateTo('/admin')}
+        onLogout={handleLogout}
+      />
+
+      {/* Account & Password Settings Modal */}
+      <AccountSecurityModal
+        isOpen={isAccountOpen}
+        currentUser={currentUser}
+        hasAdmin={hasAdmin}
+        onClose={() => setIsAccountOpen(false)}
+        onUserUpdated={(updated) => setCurrentUser(updated)}
+        onOpenAdmin={() => void navigateTo('/admin')}
         onLogout={handleLogout}
       />
 

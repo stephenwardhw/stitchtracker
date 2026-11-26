@@ -1,13 +1,23 @@
 import crypto from 'crypto';
 import fs from 'fs/promises';
 import path from 'path';
-import type { CounterState, CursorState, PatternNote, PatternSourceType } from '../src/types/pattern.ts';
+import type {
+  CounterState,
+  CursorState,
+  PatternNote,
+  PatternSourceType,
+  UserRole,
+} from '../src/types/pattern.ts';
 
 export interface UserRecord {
   id: string;
   username: string;
   displayName: string;
+  role: UserRole;
   passwordHash: string;
+  tokenVersion: number;
+  resetTokenHash?: string | null;
+  resetTokenExpiresAt?: number | null;
   lastActivePatternId: string | null;
   createdAt: number;
 }
@@ -69,8 +79,21 @@ export async function loadStore(): Promise<StoreSchema> {
   try {
     const raw = await fs.readFile(STORE_PATH, 'utf8');
     const parsed = JSON.parse(raw) as Partial<StoreSchema>;
+    const rawUsers = parsed.users && typeof parsed.users === 'object' ? parsed.users : {};
+    const normalizedUsers: Record<string, UserRecord> = {};
+    for (const [uid, rec] of Object.entries(rawUsers)) {
+      if (!rec || typeof rec !== 'object') continue;
+      normalizedUsers[uid] = {
+        ...rec,
+        role: rec.role === 'admin' ? 'admin' : 'user',
+        tokenVersion: typeof rec.tokenVersion === 'number' ? rec.tokenVersion : 0,
+        resetTokenHash: typeof rec.resetTokenHash === 'string' ? rec.resetTokenHash : null,
+        resetTokenExpiresAt:
+          typeof rec.resetTokenExpiresAt === 'number' ? rec.resetTokenExpiresAt : null,
+      };
+    }
     storeCache = {
-      users: parsed.users && typeof parsed.users === 'object' ? parsed.users : {},
+      users: normalizedUsers,
       patterns: parsed.patterns && typeof parsed.patterns === 'object' ? parsed.patterns : {},
       states: parsed.states && typeof parsed.states === 'object' ? parsed.states : {},
     };

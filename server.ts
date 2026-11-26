@@ -1,9 +1,18 @@
 import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
+import http from 'http';
 import path from 'path';
 import type { NextFunction, Request, Response } from 'express';
-import type { CounterState, CursorColor, CursorState, PatternNote, RowDirection } from './src/types/pattern.ts';
+import type {
+  AdminUserSummary,
+  CounterState,
+  CursorColor,
+  CursorState,
+  PatternNote,
+  RowDirection,
+  UserRole,
+} from './src/types/pattern.ts';
 import {
   canAccessPattern,
   deletePatternBinary,
@@ -13,6 +22,7 @@ import {
   savePatternBinary,
   stateKey,
   type PatternMetadataRecord,
+  type StoreSchema,
   type UserPatternStateRecord,
   type UserRecord,
 } from './server/store.ts';
@@ -68,14 +78,49 @@ function verifyPassword(password: string, stored: string): boolean {
   return crypto.timingSafeEqual(actualBuf, expectedBuf);
 }
 
-function signSessionToken(userId: string): string {
+const RESET_TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
+const RESET_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function generateResetCode(): string {
+  const bytes = crypto.randomBytes(12);
+  let chars = '';
+  for (let i = 0; i < 12; i++) {
+    chars += RESET_ALPHABET[bytes[i] % RESET_ALPHABET.length];
+  }
+  return `RL-${chars.slice(0, 4)}-${chars.slice(4, 8)}-${chars.slice(8, 12)}`;
+}
+
+function normalizeResetCode(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().replace(/[\s-]+/g, '').toUpperCase();
+}
+
+function hashResetCode(normalizedCode: string): string {
+  return crypto.createHash('sha256').update(normalizedCode, 'utf8').digest('hex');
+}
+
+function verifyResetCode(rawCode: unknown, storedHash: string | null | undefined): boolean {
+  if (!storedHash) return false;
+  const normalized = normalizeResetCode(rawCode);
+  if (normalized.length < 8) return false;
+  const actualHex = hashResetCode(normalized);
+  const actualBuf = Buffer.from(actualHex, 'hex');
+  const expectedBuf = Buffer.from(storedHash, 'hex');
+  if (actualBuf.length !== expectedBuf.length || actualBuf.length === 0) return false;
+  return crypto.timingSafeEqual(actualBuf, expectedBuf);
+}
+
+function signSessionToken(userId: string, tokenVersion: number): string {
   const exp = Date.now() + SESSION_TTL_MS;
-  const payload = Buffer.from(JSON.stringify({ uid: userId, exp }), 'utf8').toString('base64url');
+  const payload = Buffer.from(
+    JSON.stringify({ uid: userId, tv: tokenVersion, exp }),
+    'utf8'
+  ).toString('base64url');
   const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
   return `${payload}.${sig}`;
 }
 
-function verifySessionToken(token: string): string | null {
+function verifySessionToken(token: string): { uid: string; tv: number } | null {
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const [payload, sig] = parts;
@@ -89,12 +134,16 @@ function verifySessionToken(token: string): string | null {
   try {
     const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
       uid?: string;
+      tv?: number;
       exp?: number;
     };
     if (!decoded.uid || typeof decoded.exp !== 'number' || decoded.exp < Date.now()) {
       return null;
     }
-    return decoded.uid;
+    return {
+      uid: decoded.uid,
+      tv: typeof decoded.tv === 'number' ? decoded.tv : 0,
+    };
   } catch {
     return null;
   }
@@ -119,8 +168,8 @@ function isHttpsRequest(req: Request): boolean {
   return typeof proto === 'string' && proto.split(',')[0].trim().toLowerCase() === 'https';
 }
 
-function setSessionCookie(req: Request, res: Response, userId: string): void {
-  const token = signSessionToken(userId);
+function setSessionCookie(req: Request, res: Response, userId: string, tokenVersion: number): void {
+  const token = signSessionToken(userId, tokenVersion);
   const maxAgeSec = Math.floor(SESSION_TTL_MS / 1000);
   const parts = [`${SESSION_COOKIE}=${encodeURIComponent(token)}`, 'Path=/', `Max-Age=${maxAgeSec}`, 'HttpOnly'];
   if (isHttpsRequest(req)) {
@@ -272,8 +321,56 @@ function publicUser(user: UserRecord) {
     id: user.id,
     username: user.username,
     displayName: user.displayName,
+    role: user.role,
     lastActivePatternId: user.lastActivePatternId,
+    createdAt: user.createdAt,
   };
+}
+
+function hasAnyAdmin(store: StoreSchema): boolean {
+  return Object.values(store.users).some((u) => u.role === 'admin');
+}
+
+function countAdmins(store: StoreSchema): number {
+  return Object.values(store.users).filter((u) => u.role === 'admin').length;
+}
+
+function buildAdminUserSummary(user: UserRecord, store: StoreSchema): AdminUserSummary {
+  let ownedPatternCount = 0;
+  let sharedPatternCount = 0;
+  for (const p of Object.values(store.patterns)) {
+    if (p.ownerId === user.id) {
+      ownedPatternCount += 1;
+    } else if (p.sharedWithUserIds.includes(user.id)) {
+      sharedPatternCount += 1;
+    }
+  }
+  const hasActiveResetCode = Boolean(
+    user.resetTokenHash && user.resetTokenExpiresAt && user.resetTokenExpiresAt > Date.now()
+  );
+  return {
+    id: user.id,
+    username: user.username,
+    displayName: user.displayName,
+    role: user.role,
+    createdAt: user.createdAt,
+    lastActivePatternId: user.lastActivePatternId,
+    ownedPatternCount,
+    sharedPatternCount,
+    hasActiveResetCode,
+    resetTokenExpiresAt: hasActiveResetCode ? user.resetTokenExpiresAt ?? null : null,
+  };
+}
+
+function parseRole(raw: unknown): UserRole | null {
+  if (raw === 'admin' || raw === 'user') return raw;
+  return null;
+}
+
+function timingSafeStringMatch(a: string, b: string): boolean {
+  const digestA = crypto.createHash('sha256').update(a, 'utf8').digest();
+  const digestB = crypto.createHash('sha256').update(b, 'utf8').digest();
+  return crypto.timingSafeEqual(digestA, digestB);
 }
 
 function requireCsrf(req: Request, res: Response, next: NextFunction): void {
@@ -306,18 +403,27 @@ async function requireAuth(req: AuthedRequest, res: Response, next: NextFunction
     res.status(401).json({ error: 'Authentication required' });
     return;
   }
-  const userId = verifySessionToken(token);
-  if (!userId) {
+  const verified = verifySessionToken(token);
+  if (!verified) {
     res.status(401).json({ error: 'Session expired. Please sign in again.' });
     return;
   }
   const store = await loadStore();
-  const user = store.users[userId];
-  if (!user) {
-    res.status(401).json({ error: 'Account not found' });
+  const user = store.users[verified.uid];
+  if (!user || (user.tokenVersion ?? 0) !== verified.tv) {
+    clearSessionCookie(req, res);
+    res.status(401).json({ error: 'Session expired. Please sign in again.' });
     return;
   }
   req.authUser = user;
+  next();
+}
+
+function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction): void {
+  if (!req.authUser || req.authUser.role !== 'admin') {
+    res.status(403).json({ error: 'Administrator privileges required.' });
+    return;
+  }
   next();
 }
 
@@ -332,31 +438,34 @@ async function createApp() {
     res.json({ ok: true });
   });
 
-  // Current authenticated user
+  // Current authenticated user + admin presence status
   app.get('/api/auth/me', async (req: AuthedRequest, res) => {
+    const store = await loadStore();
+    const hasAdmin = hasAnyAdmin(store);
+    const requiresSetupCode = Boolean(process.env.ADMIN_SETUP_CODE?.trim());
+
     const cookies = parseCookies(req.headers.cookie);
     const token = cookies[SESSION_COOKIE];
     if (!token) {
-      res.json({ user: null });
+      res.json({ user: null, hasAdmin, requiresSetupCode });
       return;
     }
-    const userId = verifySessionToken(token);
-    if (!userId) {
+    const verified = verifySessionToken(token);
+    if (!verified) {
       clearSessionCookie(req, res);
-      res.json({ user: null });
+      res.json({ user: null, hasAdmin, requiresSetupCode });
       return;
     }
-    const store = await loadStore();
-    const user = store.users[userId];
-    if (!user) {
+    const user = store.users[verified.uid];
+    if (!user || (user.tokenVersion ?? 0) !== verified.tv) {
       clearSessionCookie(req, res);
-      res.json({ user: null });
+      res.json({ user: null, hasAdmin, requiresSetupCode });
       return;
     }
-    res.json({ user: publicUser(user) });
+    res.json({ user: publicUser(user), hasAdmin, requiresSetupCode });
   });
 
-  // Register a new user account
+  // Register a new user account (first user becomes administrator automatically when no setup code restricts it)
   app.post('/api/auth/register', async (req, res) => {
     const username = normalizeUsername(req.body?.username);
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
@@ -381,11 +490,19 @@ async function createApp() {
       return;
     }
 
+    const isFirstAccount = Object.keys(store.users).length === 0;
+    const hasSetupCode = Boolean(process.env.ADMIN_SETUP_CODE?.trim());
+    const initialRole: UserRole = isFirstAccount && !hasSetupCode ? 'admin' : 'user';
+
     const user: UserRecord = {
       id: crypto.randomUUID(),
       username,
       displayName,
+      role: initialRole,
       passwordHash: hashPassword(password),
+      tokenVersion: 0,
+      resetTokenHash: null,
+      resetTokenExpiresAt: null,
       lastActivePatternId: null,
       createdAt: Date.now(),
     };
@@ -394,7 +511,7 @@ async function createApp() {
       s.users[user.id] = user;
     });
 
-    setSessionCookie(req, res, user.id);
+    setSessionCookie(req, res, user.id, user.tokenVersion);
     res.status(201).json({ user: publicUser(user) });
   });
 
@@ -415,13 +532,358 @@ async function createApp() {
       return;
     }
 
-    setSessionCookie(req, res, user.id);
+    setSessionCookie(req, res, user.id, user.tokenVersion ?? 0);
     res.json({ user: publicUser(user) });
+  });
+
+  // Change password for the currently signed-in account
+  app.post('/api/auth/change-password', requireAuth, async (req: AuthedRequest, res) => {
+    const currentUser = req.authUser!;
+    const currentPassword = typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+    if (!currentPassword || !verifyPassword(currentPassword, currentUser.passwordHash)) {
+      res.status(401).json({ error: 'Current password is incorrect.' });
+      return;
+    }
+    if (newPassword.length < 6 || newPassword.length > 128) {
+      res.status(400).json({ error: 'New password must be between 6 and 128 characters.' });
+      return;
+    }
+
+    const nextHash = hashPassword(newPassword);
+    let nextVersion = (currentUser.tokenVersion ?? 0) + 1;
+    let updatedUser: UserRecord = currentUser;
+
+    await persistStore((s) => {
+      const target = s.users[currentUser.id];
+      if (!target) return;
+      nextVersion = (target.tokenVersion ?? 0) + 1;
+      target.passwordHash = nextHash;
+      target.tokenVersion = nextVersion;
+      target.resetTokenHash = null;
+      target.resetTokenExpiresAt = null;
+      updatedUser = target;
+    });
+
+    setSessionCookie(req, res, currentUser.id, nextVersion);
+    res.json({ ok: true, user: publicUser(updatedUser) });
+  });
+
+  // Reset password using an admin-issued single-use reset code
+  app.post('/api/auth/reset-password', async (req, res) => {
+    const username = normalizeUsername(req.body?.username);
+    const resetCode = req.body?.resetCode;
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+    if (!username || typeof resetCode !== 'string' || !resetCode.trim()) {
+      res.status(400).json({ error: 'Username and reset code are required.' });
+      return;
+    }
+    if (newPassword.length < 6 || newPassword.length > 128) {
+      res.status(400).json({ error: 'New password must be between 6 and 128 characters.' });
+      return;
+    }
+
+    const store = await loadStore();
+    const user = Object.values(store.users).find((u) => u.username === username);
+    const isExpired = !user?.resetTokenExpiresAt || user.resetTokenExpiresAt <= Date.now();
+    if (!user || isExpired || !verifyResetCode(resetCode, user.resetTokenHash)) {
+      res.status(400).json({ error: 'Invalid or expired reset code, or account not found.' });
+      return;
+    }
+
+    const nextHash = hashPassword(newPassword);
+    let nextVersion = (user.tokenVersion ?? 0) + 1;
+    let updatedUser: UserRecord = user;
+
+    await persistStore((s) => {
+      const target = s.users[user.id];
+      if (!target) return;
+      nextVersion = (target.tokenVersion ?? 0) + 1;
+      target.passwordHash = nextHash;
+      target.tokenVersion = nextVersion;
+      target.resetTokenHash = null;
+      target.resetTokenExpiresAt = null;
+      updatedUser = target;
+    });
+
+    setSessionCookie(req, res, user.id, nextVersion);
+    res.json({ ok: true, user: publicUser(updatedUser) });
   });
 
   // Sign out
   app.post('/api/auth/logout', (req, res) => {
     clearSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
+  // One-time bootstrap to claim initial admin access only when zero admins exist in the store
+  app.post('/api/admin/bootstrap', requireAuth, async (req: AuthedRequest, res) => {
+    const currentUser = req.authUser!;
+    const store = await loadStore();
+    if (hasAnyAdmin(store)) {
+      res.status(403).json({ error: 'An administrator account already exists.' });
+      return;
+    }
+
+    const expectedSetupCode = process.env.ADMIN_SETUP_CODE?.trim();
+    if (expectedSetupCode) {
+      const provided = typeof req.body?.setupCode === 'string' ? req.body.setupCode.trim() : '';
+      if (!provided || !timingSafeStringMatch(provided, expectedSetupCode)) {
+        res.status(403).json({ error: 'Invalid administrator setup code.' });
+        return;
+      }
+    }
+
+    let updatedUser: UserRecord = currentUser;
+    await persistStore((s) => {
+      if (hasAnyAdmin(s)) return;
+      const target = s.users[currentUser.id];
+      if (!target) return;
+      target.role = 'admin';
+      updatedUser = target;
+    });
+
+    res.json({ user: publicUser(updatedUser) });
+  });
+
+  // Admin: list all user accounts + workspace summary
+  app.get('/api/admin/users', requireAuth, requireAdmin, async (_req: AuthedRequest, res) => {
+    const store = await loadStore();
+    const users = Object.values(store.users)
+      .map((u) => buildAdminUserSummary(u, store))
+      .sort((a, b) => a.createdAt - b.createdAt);
+
+    res.json({
+      users,
+      stats: {
+        totalUsers: users.length,
+        adminCount: users.filter((u) => u.role === 'admin').length,
+        totalPatterns: Object.keys(store.patterns).length,
+      },
+    });
+  });
+
+  // Admin: create a new user or administrator account
+  app.post('/api/admin/users', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
+    const username = normalizeUsername(req.body?.username);
+    const displayNameRaw = typeof req.body?.displayName === 'string' ? req.body.displayName.trim() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const role = parseRole(req.body?.role) ?? 'user';
+
+    if (!isValidUsername(username)) {
+      res.status(400).json({
+        error: 'Username must be 2–32 characters using letters, numbers, dots, underscores, or hyphens.',
+      });
+      return;
+    }
+    if (password.length < 6 || password.length > 128) {
+      res.status(400).json({ error: 'Password must be between 6 and 128 characters.' });
+      return;
+    }
+
+    const store = await loadStore();
+    const duplicate = Object.values(store.users).find((u) => u.username === username);
+    if (duplicate) {
+      res.status(409).json({ error: 'That username is already taken.' });
+      return;
+    }
+
+    const newUser: UserRecord = {
+      id: crypto.randomUUID(),
+      username,
+      displayName: displayNameRaw.slice(0, 48) || username,
+      role,
+      passwordHash: hashPassword(password),
+      tokenVersion: 0,
+      resetTokenHash: null,
+      resetTokenExpiresAt: null,
+      lastActivePatternId: null,
+      createdAt: Date.now(),
+    };
+
+    const updatedStore = await persistStore((s) => {
+      s.users[newUser.id] = newUser;
+    });
+
+    res.status(201).json({ user: buildAdminUserSummary(newUser, updatedStore) });
+  });
+
+  // Admin: update user display name or role
+  app.patch('/api/admin/users/:id', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
+    const currentUser = req.authUser!;
+    const targetId = String(req.params.id || '');
+    const store = await loadStore();
+    const target = store.users[targetId];
+    if (!target) {
+      res.status(404).json({ error: 'User account not found.' });
+      return;
+    }
+
+    let nextDisplayName = target.displayName;
+    if (typeof req.body?.displayName === 'string') {
+      const trimmed = req.body.displayName.trim().slice(0, 48);
+      if (!trimmed) {
+        res.status(400).json({ error: 'Display name cannot be empty.' });
+        return;
+      }
+      nextDisplayName = trimmed;
+    }
+
+    let nextRole = target.role;
+    if (req.body?.role !== undefined) {
+      const parsed = parseRole(req.body.role);
+      if (!parsed) {
+        res.status(400).json({ error: 'Role must be "admin" or "user".' });
+        return;
+      }
+      if (target.role === 'admin' && parsed === 'user' && countAdmins(store) <= 1) {
+        res.status(400).json({ error: 'At least one administrator account must remain.' });
+        return;
+      }
+      nextRole = parsed;
+    }
+
+    const roleChanged = nextRole !== target.role;
+    let nextVersion = target.tokenVersion ?? 0;
+
+    const updatedStore = await persistStore((s) => {
+      const u = s.users[targetId];
+      if (!u) return;
+      u.displayName = nextDisplayName;
+      u.role = nextRole;
+      if (roleChanged) {
+        u.tokenVersion = (u.tokenVersion ?? 0) + 1;
+        nextVersion = u.tokenVersion;
+      }
+    });
+
+    if (roleChanged && targetId === currentUser.id) {
+      setSessionCookie(req, res, currentUser.id, nextVersion);
+    }
+
+    const updated = updatedStore.users[targetId];
+    res.json({ user: buildAdminUserSummary(updated, updatedStore) });
+  });
+
+  // Admin: generate a single-use password reset code for a user account
+  app.post('/api/admin/users/:id/reset-token', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
+    const targetId = String(req.params.id || '');
+    const store = await loadStore();
+    const target = store.users[targetId];
+    if (!target) {
+      res.status(404).json({ error: 'User account not found.' });
+      return;
+    }
+
+    const resetCode = generateResetCode();
+    const normalized = normalizeResetCode(resetCode);
+    const tokenHash = hashResetCode(normalized);
+    const expiresAt = Date.now() + RESET_TOKEN_TTL_MS;
+
+    await persistStore((s) => {
+      const u = s.users[targetId];
+      if (!u) return;
+      u.resetTokenHash = tokenHash;
+      u.resetTokenExpiresAt = expiresAt;
+    });
+
+    res.json({
+      username: target.username,
+      resetCode,
+      expiresAt,
+    });
+  });
+
+  // Admin: directly set a new temporary password for a user account
+  app.post('/api/admin/users/:id/reset-password', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
+    const currentUser = req.authUser!;
+    const targetId = String(req.params.id || '');
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+    if (newPassword.length < 6 || newPassword.length > 128) {
+      res.status(400).json({ error: 'New password must be between 6 and 128 characters.' });
+      return;
+    }
+
+    const store = await loadStore();
+    const target = store.users[targetId];
+    if (!target) {
+      res.status(404).json({ error: 'User account not found.' });
+      return;
+    }
+
+    const nextHash = hashPassword(newPassword);
+    let nextVersion = (target.tokenVersion ?? 0) + 1;
+
+    await persistStore((s) => {
+      const u = s.users[targetId];
+      if (!u) return;
+      u.passwordHash = nextHash;
+      u.tokenVersion = (u.tokenVersion ?? 0) + 1;
+      u.resetTokenHash = null;
+      u.resetTokenExpiresAt = null;
+      nextVersion = u.tokenVersion;
+    });
+
+    if (targetId === currentUser.id) {
+      setSessionCookie(req, res, currentUser.id, nextVersion);
+    }
+
+    res.json({ ok: true });
+  });
+
+  // Admin: delete a user account and clean up their owned patterns and saved state
+  app.delete('/api/admin/users/:id', requireAuth, requireAdmin, async (req: AuthedRequest, res) => {
+    const currentUser = req.authUser!;
+    const targetId = String(req.params.id || '');
+    if (targetId === currentUser.id) {
+      res.status(400).json({ error: 'You cannot delete your own active administrator account.' });
+      return;
+    }
+
+    const store = await loadStore();
+    const target = store.users[targetId];
+    if (!target) {
+      res.status(404).json({ error: 'User account not found.' });
+      return;
+    }
+    if (target.role === 'admin' && countAdmins(store) <= 1) {
+      res.status(400).json({ error: 'Cannot delete the last remaining administrator.' });
+      return;
+    }
+
+    const ownedPatternIds = Object.values(store.patterns)
+      .filter((p) => p.ownerId === targetId)
+      .map((p) => p.id);
+
+    for (const pid of ownedPatternIds) {
+      await deletePatternBinary(pid);
+    }
+
+    await persistStore((s) => {
+      delete s.users[targetId];
+      const deletedPidSet = new Set(ownedPatternIds);
+
+      for (const pid of ownedPatternIds) {
+        delete s.patterns[pid];
+      }
+      for (const p of Object.values(s.patterns)) {
+        p.sharedWithUserIds = p.sharedWithUserIds.filter((uid) => uid !== targetId);
+      }
+      for (const key of Object.keys(s.states)) {
+        const [, pid] = key.split(':');
+        if (key.startsWith(`${targetId}:`) || (pid && deletedPidSet.has(pid))) {
+          delete s.states[key];
+        }
+      }
+      for (const u of Object.values(s.users)) {
+        if (u.lastActivePatternId && deletedPidSet.has(u.lastActivePatternId)) {
+          u.lastActivePatternId = null;
+        }
+      }
+    });
+
     res.json({ ok: true });
   });
 
@@ -766,6 +1228,8 @@ async function createApp() {
     res.json({ ok: true });
   });
 
+  const httpServer = http.createServer(app);
+
   if (IS_PROD) {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
@@ -775,13 +1239,19 @@ async function createApp() {
   } else {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        ws: {
+          server: httpServer,
+        },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Rowline server listening on http://0.0.0.0:${PORT} (${IS_PROD ? 'production' : 'dev'})`);
   });
 }

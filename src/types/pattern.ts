@@ -39,11 +39,28 @@ export interface PatternNote {
   updatedAt: number;
 }
 
+export type UserRole = 'admin' | 'user';
+
 export interface AuthUser {
   id: string;
   username: string;
   displayName: string;
+  role: UserRole;
   lastActivePatternId: string | null;
+  createdAt?: number;
+}
+
+export interface AdminUserSummary {
+  id: string;
+  username: string;
+  displayName: string;
+  role: UserRole;
+  createdAt: number;
+  lastActivePatternId: string | null;
+  ownedPatternCount: number;
+  sharedPatternCount: number;
+  hasActiveResetCode: boolean;
+  resetTokenExpiresAt: number | null;
 }
 
 export interface PatternProject {

@@ -1,4 +1,12 @@
-import { AuthUser, CounterState, CursorState, PatternNote, PatternSourceType } from '../types/pattern';
+import {
+  AdminUserSummary,
+  AuthUser,
+  CounterState,
+  CursorState,
+  PatternNote,
+  PatternSourceType,
+  UserRole,
+} from '../types/pattern';
 
 export interface ServerPatternSummary {
   id: string;
@@ -60,8 +68,18 @@ export function arrayBufferToBase64(buffer: ArrayBuffer): string {
   return btoa(binary);
 }
 
+export interface SessionStatus {
+  user: AuthUser | null;
+  hasAdmin: boolean;
+  requiresSetupCode: boolean;
+}
+
+export async function getSessionStatus(): Promise<SessionStatus> {
+  return apiFetch<SessionStatus>('/api/auth/me');
+}
+
 export async function getCurrentUser(): Promise<AuthUser | null> {
-  const data = await apiFetch<{ user: AuthUser | null }>('/api/auth/me');
+  const data = await getSessionStatus();
   return data.user;
 }
 
@@ -85,8 +103,105 @@ export async function loginAccount(username: string, password: string): Promise<
   return data.user;
 }
 
+export async function changeOwnPassword(
+  currentPassword: string,
+  newPassword: string
+): Promise<AuthUser> {
+  const data = await apiFetch<{ ok: boolean; user: AuthUser }>('/api/auth/change-password', {
+    method: 'POST',
+    body: JSON.stringify({ currentPassword, newPassword }),
+  });
+  return data.user;
+}
+
+export async function resetPasswordWithCode(
+  username: string,
+  resetCode: string,
+  newPassword: string
+): Promise<AuthUser> {
+  const data = await apiFetch<{ ok: boolean; user: AuthUser }>('/api/auth/reset-password', {
+    method: 'POST',
+    body: JSON.stringify({ username, resetCode, newPassword }),
+  });
+  return data.user;
+}
+
 export async function logoutAccount(): Promise<void> {
   await apiFetch<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
+}
+
+export async function bootstrapInitialAdmin(setupCode?: string): Promise<AuthUser> {
+  const data = await apiFetch<{ user: AuthUser }>('/api/admin/bootstrap', {
+    method: 'POST',
+    body: JSON.stringify({ setupCode }),
+  });
+  return data.user;
+}
+
+export async function fetchAdminUsers(): Promise<{
+  users: AdminUserSummary[];
+  stats: { totalUsers: number; adminCount: number; totalPatterns: number };
+}> {
+  return apiFetch<{
+    users: AdminUserSummary[];
+    stats: { totalUsers: number; adminCount: number; totalPatterns: number };
+  }>('/api/admin/users');
+}
+
+export async function createAdminUser(payload: {
+  username: string;
+  displayName: string;
+  password: string;
+  role: UserRole;
+}): Promise<AdminUserSummary> {
+  const data = await apiFetch<{ user: AdminUserSummary }>('/api/admin/users', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return data.user;
+}
+
+export async function updateAdminUser(
+  userId: string,
+  patch: { displayName?: string; role?: UserRole }
+): Promise<AdminUserSummary> {
+  const data = await apiFetch<{ user: AdminUserSummary }>(
+    `/api/admin/users/${encodeURIComponent(userId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }
+  );
+  return data.user;
+}
+
+export async function generateAdminResetCode(userId: string): Promise<{
+  username: string;
+  resetCode: string;
+  expiresAt: number;
+}> {
+  return apiFetch<{ username: string; resetCode: string; expiresAt: number }>(
+    `/api/admin/users/${encodeURIComponent(userId)}/reset-token`,
+    {
+      method: 'POST',
+    }
+  );
+}
+
+export async function setAdminUserPassword(userId: string, newPassword: string): Promise<void> {
+  await apiFetch<{ ok: boolean }>(
+    `/api/admin/users/${encodeURIComponent(userId)}/reset-password`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ newPassword }),
+    }
+  );
+}
+
+export async function deleteAdminUser(userId: string): Promise<void> {
+  await apiFetch<{ ok: boolean }>(`/api/admin/users/${encodeURIComponent(userId)}`, {
+    method: 'DELETE',
+  });
 }
 
 export async function setActivePatternOnServer(patternId: string): Promise<void> {

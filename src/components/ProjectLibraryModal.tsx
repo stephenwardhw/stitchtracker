@@ -3,9 +3,11 @@ import {
   FileImage,
   FileText,
   FolderOpen,
+  KeyRound,
   LogOut,
   Plus,
   Share2,
+  ShieldCheck,
   Trash2,
   UserPlus,
   X,
@@ -24,6 +26,8 @@ interface ProjectLibraryModalProps {
   onDeleteProject: (id: string) => Promise<void>;
   onRenameProject: (id: string, newName: string) => Promise<void>;
   onUpdateSharing: (id: string, sharedWithUsernames: string[]) => Promise<void>;
+  onOpenAccount: () => void;
+  onOpenAdmin: () => void;
   onLogout: () => Promise<void>;
 }
 
@@ -38,6 +42,8 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
   onDeleteProject,
   onRenameProject,
   onUpdateSharing,
+  onOpenAccount,
+  onOpenAdmin,
   onLogout,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -130,7 +136,8 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
                 Saved Patterns
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular truncate">
-                Signed in as @{currentUser.username}
+                @{currentUser.username} ·{' '}
+                {currentUser.role === 'admin' ? 'Administrator' : 'User'}
               </p>
             </div>
           </div>
@@ -379,19 +386,45 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
           })}
         </div>
 
-        <div className="px-5 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between gap-2 text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400">
-          <span>Rowline · b{__APP_BUILD__} · Cloud Sync</span>
-          <button
-            type="button"
-            onClick={async () => {
-              await onLogout();
-              onClose();
-            }}
-            className="inline-flex items-center gap-1.5 font-sans text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
-          >
-            <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Sign Out</span>
-          </button>
+        <div className="px-5 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-3 text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400">
+          <span>Rowline · b{__APP_BUILD__}</span>
+          <div className="flex items-center gap-3 font-sans">
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenAccount();
+              }}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-[#0F5C6E] dark:hover:text-sky-400 cursor-pointer"
+            >
+              <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Password</span>
+            </button>
+            {currentUser.role === 'admin' && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenAdmin();
+                }}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-[#0F5C6E] dark:hover:text-sky-400 cursor-pointer"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Admin</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={async () => {
+                await onLogout();
+                onClose();
+              }}
+              className="inline-flex items-center gap-1 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Sign Out</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>
