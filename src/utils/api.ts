@@ -1,0 +1,195 @@
+import { AuthUser, CounterState, CursorState, PatternNote, PatternSourceType } from '../types/pattern';
+
+export interface ServerPatternSummary {
+  id: string;
+  name: string;
+  sourceType: PatternSourceType;
+  mimeType: string;
+  pageCount: number;
+  isOwner: boolean;
+  ownerUsername: string;
+  sharedWithUsernames: string[];
+  isSample?: boolean;
+  currentPage: number;
+  cursor: CursorState;
+  counters: CounterState;
+  notes: PatternNote[];
+  updatedAt: number;
+}
+
+export interface DirectoryUser {
+  username: string;
+  displayName: string;
+}
+
+async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  headers.set('X-Requested-With', 'Rowline');
+  if (init.body && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  const res = await fetch(url, {
+    ...init,
+    credentials: 'include',
+    headers,
+  });
+
+  if (!res.ok) {
+    let msg = `Request failed (${res.status})`;
+    try {
+      const errBody = (await res.json()) as { error?: string };
+      if (errBody?.error) msg = errBody.error;
+    } catch {
+      // ignore non-JSON error body
+    }
+    throw new Error(msg);
+  }
+
+  return res.json() as Promise<T>;
+}
+
+export function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary);
+}
+
+export async function getCurrentUser(): Promise<AuthUser | null> {
+  const data = await apiFetch<{ user: AuthUser | null }>('/api/auth/me');
+  return data.user;
+}
+
+export async function registerAccount(
+  username: string,
+  displayName: string,
+  password: string
+): Promise<AuthUser> {
+  const data = await apiFetch<{ user: AuthUser }>('/api/auth/register', {
+    method: 'POST',
+    body: JSON.stringify({ username, displayName, password }),
+  });
+  return data.user;
+}
+
+export async function loginAccount(username: string, password: string): Promise<AuthUser> {
+  const data = await apiFetch<{ user: AuthUser }>('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ username, password }),
+  });
+  return data.user;
+}
+
+export async function logoutAccount(): Promise<void> {
+  await apiFetch<{ ok: boolean }>('/api/auth/logout', { method: 'POST' });
+}
+
+export async function setActivePatternOnServer(patternId: string): Promise<void> {
+  await apiFetch<{ ok: boolean }>('/api/auth/active-pattern', {
+    method: 'PUT',
+    body: JSON.stringify({ patternId }),
+  });
+}
+
+export async function fetchUserDirectory(): Promise<DirectoryUser[]> {
+  const data = await apiFetch<{ users: DirectoryUser[] }>('/api/users/directory');
+  return data.users;
+}
+
+export async function fetchServerPatterns(): Promise<{
+  patterns: ServerPatternSummary[];
+  lastActivePatternId: string | null;
+}> {
+  return apiFetch<{
+    patterns: ServerPatternSummary[];
+    lastActivePatternId: string | null;
+  }>('/api/patterns');
+}
+
+export async function fetchPatternBinary(patternId: string): Promise<ArrayBuffer> {
+  const res = await fetch(`/api/patterns/${encodeURIComponent(patternId)}/file`, {
+    credentials: 'include',
+    headers: { 'X-Requested-With': 'Rowline' },
+  });
+  if (!res.ok) {
+    throw new Error(`Unable to load pattern file (${res.status})`);
+  }
+  return res.arrayBuffer();
+}
+
+export async function uploadPatternToServer(payload: {
+  id?: string;
+  name: string;
+  sourceType: PatternSourceType;
+  mimeType: string;
+  pageCount: number;
+  fileData: ArrayBuffer;
+  currentPage: number;
+  cursor: CursorState;
+  counters: CounterState;
+  notes: PatternNote[];
+  isSample?: boolean;
+}): Promise<ServerPatternSummary> {
+  const data = await apiFetch<{ pattern: ServerPatternSummary }>('/api/patterns', {
+    method: 'POST',
+    body: JSON.stringify({
+      id: payload.id,
+      name: payload.name,
+      sourceType: payload.sourceType,
+      mimeType: payload.mimeType,
+      pageCount: payload.pageCount,
+      fileDataBase64: arrayBufferToBase64(payload.fileData),
+      currentPage: payload.currentPage,
+      cursor: payload.cursor,
+      counters: payload.counters,
+      notes: payload.notes,
+      isSample: payload.isSample,
+    }),
+  });
+  return data.pattern;
+}
+
+export async function savePatternStateToServer(
+  patternId: string,
+  state: {
+    currentPage: number;
+    pageCount?: number;
+    cursor: CursorState;
+    counters: CounterState;
+    notes: PatternNote[];
+  },
+  keepalive = false
+): Promise<{ updatedAt: number }> {
+  return apiFetch<{ ok: boolean; updatedAt: number }>(
+    `/api/patterns/${encodeURIComponent(patternId)}/state`,
+    {
+      method: 'PUT',
+      keepalive,
+      body: JSON.stringify(state),
+    }
+  );
+}
+
+export async function updatePatternMetaOnServer(
+  patternId: string,
+  patch: { name?: string; sharedWithUsernames?: string[] }
+): Promise<{ name: string; sharedWithUsernames: string[]; updatedAt: number }> {
+  return apiFetch<{ ok: boolean; name: string; sharedWithUsernames: string[]; updatedAt: number }>(
+    `/api/patterns/${encodeURIComponent(patternId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }
+  );
+}
+
+export async function deletePatternOnServer(patternId: string): Promise<void> {
+  await apiFetch<{ ok: boolean }>(`/api/patterns/${encodeURIComponent(patternId)}`, {
+    method: 'DELETE',
+  });
+}

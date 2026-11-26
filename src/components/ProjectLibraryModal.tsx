@@ -1,9 +1,21 @@
-import React, { useRef, useState } from 'react';
-import { FileImage, FileText, FolderOpen, Plus, Trash2, X } from 'lucide-react';
-import { PatternProject } from '../types/pattern';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  FileImage,
+  FileText,
+  FolderOpen,
+  LogOut,
+  Plus,
+  Share2,
+  Trash2,
+  UserPlus,
+  X,
+} from 'lucide-react';
+import { AuthUser, PatternProject } from '../types/pattern';
+import { DirectoryUser, fetchUserDirectory } from '../utils/api';
 
 interface ProjectLibraryModalProps {
   isOpen: boolean;
+  currentUser: AuthUser;
   projects: PatternProject[];
   activeProjectId: string;
   onClose: () => void;
@@ -11,10 +23,13 @@ interface ProjectLibraryModalProps {
   onUploadFile: (file: File) => Promise<void>;
   onDeleteProject: (id: string) => Promise<void>;
   onRenameProject: (id: string, newName: string) => Promise<void>;
+  onUpdateSharing: (id: string, sharedWithUsernames: string[]) => Promise<void>;
+  onLogout: () => Promise<void>;
 }
 
 export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
   isOpen,
+  currentUser,
   projects,
   activeProjectId,
   onClose,
@@ -22,13 +37,27 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
   onUploadFile,
   onDeleteProject,
   onRenameProject,
+  onUpdateSharing,
+  onLogout,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [nameDraft, setNameDraft] = useState('');
+  const [sharingId, setSharingId] = useState<string | null>(null);
+  const [shareUsernameInput, setShareUsernameInput] = useState('');
+  const [shareError, setShareError] = useState<string | null>(null);
+  const [isSavingShare, setIsSavingShare] = useState(false);
+  const [directoryUsers, setDirectoryUsers] = useState<DirectoryUser[]>([]);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isUploading, setIsUploading] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    fetchUserDirectory()
+      .then((users) => setDirectoryUsers(users))
+      .catch(() => {});
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -48,20 +77,62 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
     }
   };
 
+  const handleAddCollaborator = async (project: PatternProject, rawUsername: string) => {
+    const target = rawUsername.trim().toLowerCase();
+    if (!target) return;
+    setShareError(null);
+    setIsSavingShare(true);
+    try {
+      const current = project.sharedWithUsernames || [];
+      if (current.includes(target)) {
+        setShareUsernameInput('');
+        return;
+      }
+      await onUpdateSharing(project.id, [...current, target]);
+      setShareUsernameInput('');
+    } catch (err) {
+      setShareError(err instanceof Error ? err.message : 'Could not share pattern.');
+    } finally {
+      setIsSavingShare(false);
+    }
+  };
+
+  const handleRemoveCollaborator = async (project: PatternProject, usernameToRemove: string) => {
+    setShareError(null);
+    setIsSavingShare(true);
+    try {
+      const next = (project.sharedWithUsernames || []).filter((u) => u !== usernameToRemove);
+      await onUpdateSharing(project.id, next);
+    } catch (err) {
+      setShareError(err instanceof Error ? err.message : 'Could not update sharing.');
+    } finally {
+      setIsSavingShare(false);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 backdrop-blur-xs p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="library-modal-title"
+      onClick={onClose}
     >
-      <div className="w-full sm:max-w-lg max-h-[85vh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl overflow-hidden">
+      <div
+        className="w-full sm:max-w-lg max-h-[88vh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5">
-            <FolderOpen className="w-5 h-5 text-[#0F5C6E] dark:text-sky-400" aria-hidden="true" />
-            <h2 id="library-modal-title" className="text-base font-semibold text-slate-900 dark:text-white">
-              Saved Patterns
-            </h2>
+          <div className="flex items-center gap-2.5 min-w-0">
+            <FolderOpen className="w-5 h-5 text-[#0F5C6E] dark:text-sky-400 shrink-0" aria-hidden="true" />
+            <div className="min-w-0">
+              <h2 id="library-modal-title" className="text-base font-semibold text-slate-900 dark:text-white truncate">
+                Saved Patterns
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular truncate">
+                Signed in as @{currentUser.username}
+              </p>
+            </div>
           </div>
           <button
             type="button"
@@ -88,7 +159,7 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
             className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F5C6E] hover:bg-[#0D4B59] text-white text-sm font-semibold transition-colors cursor-pointer disabled:opacity-50"
           >
             <Plus className="w-4 h-4" aria-hidden="true" />
-            <span>{isUploading ? 'Loading Pattern...' : 'Import PDF or Image Pattern'}</span>
+            <span>{isUploading ? 'Uploading Pattern...' : 'Import PDF or Image Pattern'}</span>
           </button>
           {uploadError && <p className="mt-2 text-xs text-red-600 dark:text-red-400">{uploadError}</p>}
         </div>
@@ -96,112 +167,231 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
         <div className="flex-1 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800">
           {projects.map((p) => {
             const isActive = p.id === activeProjectId;
+            const isOwner = p.isOwner !== false;
+            const isSharingThis = sharingId === p.id;
+            const sharedList = p.sharedWithUsernames || [];
+            const availableToAdd = directoryUsers.filter((u) => !sharedList.includes(u.username));
+
             return (
               <div
                 key={p.id}
-                className={`p-4 flex items-center justify-between gap-3 ${
+                className={`p-4 ${
                   isActive ? 'bg-[#0F5C6E]/6 dark:bg-sky-500/10' : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
                 }`}
               >
-                <div className="min-w-0 flex-1">
-                  {editingId === p.id ? (
+                <div className="flex items-center justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    {editingId === p.id ? (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          if (nameDraft.trim()) {
+                            onRenameProject(p.id, nameDraft.trim());
+                          }
+                          setEditingId(null);
+                        }}
+                        className="flex items-center gap-2"
+                      >
+                        <input
+                          type="text"
+                          autoFocus
+                          value={nameDraft}
+                          onChange={(e) => setNameDraft(e.target.value)}
+                          className="flex-1 h-9 px-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                        />
+                        <button
+                          type="submit"
+                          className="px-3 h-9 rounded-lg bg-[#0F5C6E] text-white text-xs font-semibold cursor-pointer"
+                        >
+                          Save
+                        </button>
+                      </form>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectProject(p.id);
+                          onClose();
+                        }}
+                        className="w-full text-left cursor-pointer group"
+                      >
+                        <div className="flex items-center gap-2">
+                          {p.sourceType === 'pdf' ? (
+                            <FileText className="w-4 h-4 text-[#0F5C6E] dark:text-sky-400 shrink-0" aria-hidden="true" />
+                          ) : (
+                            <FileImage className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
+                          )}
+                          <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate group-hover:text-[#0F5C6E] dark:group-hover:text-sky-300">
+                            {p.name}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-xs font-mono-tabular text-slate-500 dark:text-slate-400">
+                          {p.sourceType.toUpperCase()} · Row {p.counters.rowCount} · St {p.counters.stitchCount} ·{' '}
+                          {p.notes.length} {p.notes.length === 1 ? 'note' : 'notes'}
+                          {!isOwner && p.ownerUsername ? ` · Shared by @${p.ownerUsername}` : ''}
+                          {isOwner && sharedList.length > 0 ? ` · Shared (${sharedList.length})` : ''}
+                        </p>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    {isOwner && editingId !== p.id && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSharingId((curr) => (curr === p.id ? null : p.id));
+                            setShareError(null);
+                          }}
+                          aria-label={`Share ${p.name}`}
+                          className={`min-h-[36px] px-2.5 inline-flex items-center gap-1 rounded-lg text-xs font-medium cursor-pointer ${
+                            isSharingThis
+                              ? 'bg-[#0F5C6E]/10 text-[#0F5C6E] dark:bg-sky-400/15 dark:text-sky-300'
+                              : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Share</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingId(p.id);
+                            setNameDraft(p.name);
+                          }}
+                          className="min-h-[36px] px-2.5 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          Rename
+                        </button>
+                      </>
+                    )}
+
+                    {projects.length > 1 && (
+                      confirmDeleteId === p.id ? (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await onDeleteProject(p.id);
+                            setConfirmDeleteId(null);
+                          }}
+                          className="min-h-[36px] px-2.5 rounded-lg bg-red-600 text-white text-xs font-semibold cursor-pointer"
+                        >
+                          {isOwner ? 'Confirm' : 'Leave'}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(p.id)}
+                          aria-label={isOwner ? `Delete ${p.name}` : `Remove shared pattern ${p.name}`}
+                          className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      )
+                    )}
+                  </div>
+                </div>
+
+                {/* Inline Sharing Controls for Pattern Owner */}
+                {isOwner && isSharingThis && (
+                  <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                    <p className="text-xs text-slate-600 dark:text-slate-400">
+                      Each person keeps their own row counter, cursors, and margin notes for this pattern.
+                    </p>
+
                     <form
                       onSubmit={(e) => {
                         e.preventDefault();
-                        if (nameDraft.trim()) {
-                          onRenameProject(p.id, nameDraft.trim());
-                        }
-                        setEditingId(null);
+                        handleAddCollaborator(p, shareUsernameInput);
                       }}
                       className="flex items-center gap-2"
                     >
                       <input
                         type="text"
-                        autoFocus
-                        value={nameDraft}
-                        onChange={(e) => setNameDraft(e.target.value)}
-                        className="flex-1 h-9 px-2.5 text-sm rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                        value={shareUsernameInput}
+                        onChange={(e) => setShareUsernameInput(e.target.value)}
+                        placeholder="Enter username to share with..."
+                        disabled={isSavingShare}
+                        className="flex-1 h-9 px-2.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#0F5C6E]"
                       />
                       <button
                         type="submit"
-                        className="px-3 h-9 rounded-lg bg-[#0F5C6E] text-white text-xs font-semibold cursor-pointer"
+                        disabled={!shareUsernameInput.trim() || isSavingShare}
+                        className="h-9 px-3 inline-flex items-center gap-1 rounded-lg bg-[#0F5C6E] hover:bg-[#0D4B59] text-white text-xs font-semibold cursor-pointer disabled:opacity-40"
                       >
-                        Save
+                        <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Add</span>
                       </button>
                     </form>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onSelectProject(p.id);
-                        onClose();
-                      }}
-                      className="w-full text-left cursor-pointer group"
-                    >
-                      <div className="flex items-center gap-2">
-                        {p.sourceType === 'pdf' ? (
-                          <FileText className="w-4 h-4 text-[#0F5C6E] dark:text-sky-400 shrink-0" aria-hidden="true" />
-                        ) : (
-                          <FileImage className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
-                        )}
-                        <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate group-hover:text-[#0F5C6E] dark:group-hover:text-sky-300">
-                          {p.name}
-                        </span>
+
+                    {availableToAdd.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                        <span>Users:</span>
+                        {availableToAdd.slice(0, 6).map((u) => (
+                          <button
+                            key={u.username}
+                            type="button"
+                            disabled={isSavingShare}
+                            onClick={() => handleAddCollaborator(p, u.username)}
+                            className="text-xs font-mono-tabular text-[#0F5C6E] dark:text-sky-400 hover:underline cursor-pointer"
+                          >
+                            +@{u.username}
+                          </button>
+                        ))}
                       </div>
-                      <p className="mt-0.5 text-xs font-mono-tabular text-slate-500 dark:text-slate-400">
-                        {p.sourceType.toUpperCase()} · Row {p.counters.rowCount} · {p.notes.length}{' '}
-                        {p.notes.length === 1 ? 'note' : 'notes'}
-                      </p>
-                    </button>
-                  )}
-                </div>
+                    )}
 
-                <div className="flex items-center gap-1 shrink-0">
-                  {editingId !== p.id && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingId(p.id);
-                        setNameDraft(p.name);
-                      }}
-                      className="min-h-[36px] px-2.5 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
-                    >
-                      Rename
-                    </button>
-                  )}
+                    {sharedList.length > 0 && (
+                      <div className="space-y-1">
+                        <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                          Shared with:
+                        </p>
+                        <div className="flex flex-wrap items-center gap-3">
+                          {sharedList.map((uname) => (
+                            <span
+                              key={uname}
+                              className="inline-flex items-center gap-1 text-xs font-mono-tabular text-slate-700 dark:text-slate-200"
+                            >
+                              <span>@{uname}</span>
+                              <button
+                                type="button"
+                                disabled={isSavingShare}
+                                onClick={() => handleRemoveCollaborator(p, uname)}
+                                aria-label={`Stop sharing with ${uname}`}
+                                className="text-slate-400 hover:text-red-600 cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
 
-                  {projects.length > 1 && (
-                    confirmDeleteId === p.id ? (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await onDeleteProject(p.id);
-                          setConfirmDeleteId(null);
-                        }}
-                        className="min-h-[36px] px-2.5 rounded-lg bg-red-600 text-white text-xs font-semibold cursor-pointer"
-                      >
-                        Confirm
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(p.id)}
-                        aria-label={`Delete ${p.name}`}
-                        className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    )
-                  )}
-                </div>
+                    {shareError && (
+                      <p className="text-xs text-red-600 dark:text-red-400">{shareError}</p>
+                    )}
+                  </div>
+                )}
               </div>
             );
           })}
         </div>
 
-        <div className="px-5 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400">
-          <span>Rowline · Build {__APP_BUILD__}</span>
-          <span>Offline Local Storage</span>
+        <div className="px-5 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between gap-2 text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400">
+          <span>Rowline · b{__APP_BUILD__} · Cloud Sync</span>
+          <button
+            type="button"
+            onClick={async () => {
+              await onLogout();
+              onClose();
+            }}
+            className="inline-flex items-center gap-1.5 font-sans text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Sign Out</span>
+          </button>
         </div>
       </div>
     </div>

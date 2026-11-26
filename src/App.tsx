@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   FileDown,
   FolderOpen,
+  LogOut,
   MessageSquareText,
   Minus,
   Moon,
@@ -11,6 +12,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { AuthScreen } from './components/AuthScreen';
 import { CounterPanel } from './components/CounterPanel';
 import { ExportPdfModal } from './components/ExportPdfModal';
 import { NotesPanel } from './components/NotesPanel';
@@ -19,6 +21,7 @@ import { PatternCanvas } from './components/PatternCanvas';
 import { ProjectLibraryModal } from './components/ProjectLibraryModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import {
+  AuthUser,
   CounterState,
   CursorState,
   DEFAULT_COUNTER_STATE,
@@ -26,14 +29,26 @@ import {
   PatternNote,
   PatternProject,
 } from './types/pattern';
+import {
+  deletePatternOnServer,
+  fetchPatternBinary,
+  fetchServerPatterns,
+  getCurrentUser,
+  logoutAccount,
+  savePatternStateToServer,
+  ServerPatternSummary,
+  setActivePatternOnServer,
+  updatePatternMetaOnServer,
+  uploadPatternToServer,
+} from './utils/api';
 import { exportAnnotatedPdf } from './utils/pdfExport';
 import { generateSampleChartBuffer } from './utils/samplePattern';
 import {
-  deleteProject as deleteStoredProject,
-  getAllProjects,
+  cacheProjectForUser,
+  getCachedProjectsForUser,
   getStoredActiveProjectId,
   getStoredTheme,
-  saveProject,
+  removeCachedProjectForUser,
   setStoredActiveProjectId,
   setStoredTheme,
 } from './utils/storage';
@@ -48,10 +63,37 @@ function createId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
+function mergeSummaryWithCache(
+  summary: ServerPatternSummary,
+  cached: PatternProject | undefined
+): PatternProject {
+  const useCachedState = cached && cached.updatedAt > summary.updatedAt;
+  return {
+    id: summary.id,
+    name: summary.name,
+    sourceType: summary.sourceType,
+    mimeType: summary.mimeType,
+    fileData: cached?.fileData || new ArrayBuffer(0),
+    pageCount: summary.pageCount,
+    currentPage: useCachedState ? cached.currentPage : summary.currentPage,
+    cursor: useCachedState ? cached.cursor : summary.cursor,
+    counters: useCachedState ? cached.counters : summary.counters,
+    notes: useCachedState ? cached.notes : summary.notes,
+    updatedAt: useCachedState ? cached.updatedAt : summary.updatedAt,
+    isSample: summary.isSample,
+    isOwner: summary.isOwner,
+    ownerUsername: summary.ownerUsername,
+    sharedWithUsernames: summary.sharedWithUsernames,
+  };
+}
+
 export default function App() {
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [projects, setProjects] = useState<PatternProject[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string>('');
   const [isInitializing, setIsInitializing] = useState(true);
+  const [isLoadingFile, setIsLoadingFile] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<'synced' | 'saving' | 'offline'>('synced');
   const [theme, setTheme] = useState<'light' | 'dark'>(() => getStoredTheme());
   const [rightRailMode, setRightRailMode] = useState<RightRailMode>('split');
   const [mobileSheet, setMobileSheet] = useState<MobileSheet>('none');
@@ -63,6 +105,17 @@ export default function App() {
 
   const quickUploadRef = useRef<HTMLInputElement>(null);
   const saveTimerRef = useRef<number | null>(null);
+  const dirtyProjectRef = useRef<PatternProject | null>(null);
+  const activeProjectIdRef = useRef<string>('');
+  const currentUserRef = useRef<AuthUser | null>(null);
+
+  useEffect(() => {
+    activeProjectIdRef.current = activeProjectId;
+  }, [activeProjectId]);
+
+  useEffect(() => {
+    currentUserRef.current = currentUser;
+  }, [currentUser]);
 
   // Sync dark mode class on <html>
   useEffect(() => {
@@ -82,56 +135,135 @@ export default function App() {
     }, 3600);
   }, []);
 
-  // Load saved projects from IndexedDB, or seed with sample knitting chart
+  const ensureBinaryLoaded = useCallback(
+    async (userId: string, project: PatternProject): Promise<PatternProject> => {
+      if (project.fileData && project.fileData.byteLength > 0) {
+        return project;
+      }
+      setIsLoadingFile(true);
+      try {
+        const buf = await fetchPatternBinary(project.id);
+        const hydrated = { ...project, fileData: buf };
+        await cacheProjectForUser(userId, hydrated);
+        setProjects((prev) => prev.map((p) => (p.id === hydrated.id ? { ...p, fileData: buf } : p)));
+        return hydrated;
+      } finally {
+        setIsLoadingFile(false);
+      }
+    },
+    []
+  );
+
+  const loadUserWorkspace = useCallback(
+    async (user: AuthUser) => {
+      setIsInitializing(true);
+      try {
+        const cachedList = await getCachedProjectsForUser(user.id);
+        const cachedMap = new Map(cachedList.map((p) => [p.id, p]));
+
+        let mergedProjects: PatternProject[] = [];
+        let preferredId: string | null = null;
+
+        try {
+          const { patterns, lastActivePatternId } = await fetchServerPatterns();
+          if (patterns.length === 0) {
+            const sampleBuf = await generateSampleChartBuffer();
+            const now = Date.now();
+            const sampleMeta = await uploadPatternToServer({
+              name: 'Nordic Braided Cable (Sample)',
+              sourceType: 'image',
+              mimeType: 'image/png',
+              pageCount: 1,
+              fileData: sampleBuf,
+              currentPage: 1,
+              cursor: { ...DEFAULT_CURSOR_STATE, xPercent: 50, yPercent: 65.5 },
+              counters: {
+                ...DEFAULT_COUNTER_STATE,
+                rowCount: 3,
+                targetRows: 16,
+                stitchCount: 8,
+                targetStitches: 16,
+              },
+              notes: [
+                {
+                  id: createId(),
+                  pageNumber: 1,
+                  yPercent: 60.5,
+                  xPercent: 50,
+                  rowNumber: 3,
+                  stitchNumber: 8,
+                  text: 'First 2/2 cable crossing row — check yarn tension before crossing.',
+                  createdAt: now,
+                  updatedAt: now,
+                },
+              ],
+              isSample: true,
+            });
+            const sampleProj: PatternProject = {
+              ...mergeSummaryWithCache(sampleMeta, undefined),
+              fileData: sampleBuf,
+            };
+            await cacheProjectForUser(user.id, sampleProj);
+            mergedProjects = [sampleProj];
+            preferredId = sampleProj.id;
+          } else {
+            mergedProjects = patterns.map((summary) =>
+              mergeSummaryWithCache(summary, cachedMap.get(summary.id))
+            );
+            for (const p of mergedProjects) {
+              if (p.fileData.byteLength > 0) {
+                cacheProjectForUser(user.id, p).catch(() => {});
+              }
+            }
+            preferredId = lastActivePatternId || getStoredActiveProjectId(user.id);
+          }
+          setSyncStatus('synced');
+        } catch {
+          // Offline fallback using user's cached IndexedDB patterns
+          if (cachedList.length > 0) {
+            mergedProjects = cachedList;
+            preferredId = getStoredActiveProjectId(user.id);
+            setSyncStatus('offline');
+          } else {
+            throw new Error('Could not reach server to load your patterns.');
+          }
+        }
+
+        const chosen =
+          mergedProjects.find((p) => p.id === preferredId) || mergedProjects[0] || null;
+        setProjects(mergedProjects);
+        if (chosen) {
+          setActiveProjectId(chosen.id);
+          setStoredActiveProjectId(user.id, chosen.id);
+          if (chosen.fileData.byteLength === 0) {
+            await ensureBinaryLoaded(user.id, chosen);
+          }
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Unable to load workspace.', 'error');
+      } finally {
+        setIsInitializing(false);
+      }
+    },
+    [ensureBinaryLoaded, showToast]
+  );
+
+  // Initial session check on mount
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        let existing = await getAllProjects();
-        if (existing.length === 0) {
-          const sampleBuf = await generateSampleChartBuffer();
-          const now = Date.now();
-          const sampleProject: PatternProject = {
-            id: createId(),
-            name: 'Nordic Braided Cable (Sample)',
-            sourceType: 'image',
-            mimeType: 'image/png',
-            fileData: sampleBuf,
-            pageCount: 1,
-            currentPage: 1,
-            cursor: { ...DEFAULT_CURSOR_STATE, xPercent: 50, yPercent: 65.5 },
-            counters: { ...DEFAULT_COUNTER_STATE, rowCount: 3, targetRows: 16, stitchCount: 8, targetStitches: 16 },
-            notes: [
-              {
-                id: createId(),
-                pageNumber: 1,
-                yPercent: 60.5,
-                xPercent: 50,
-                rowNumber: 3,
-                stitchNumber: 8,
-                text: 'First 2/2 cable crossing row — check yarn tension before crossing.',
-                createdAt: now,
-                updatedAt: now,
-              },
-            ],
-            updatedAt: now,
-            isSample: true,
-          };
-          await saveProject(sampleProject);
-          existing = [sampleProject];
-        }
-
-        if (!cancelled) {
-          setProjects(existing);
-          const storedId = getStoredActiveProjectId();
-          const found = existing.find((p) => p.id === storedId);
-          setActiveProjectId(found ? found.id : existing[0].id);
+        const user = await getCurrentUser();
+        if (cancelled) return;
+        if (user) {
+          setCurrentUser(user);
+          await loadUserWorkspace(user);
+        } else {
           setIsInitializing(false);
         }
-      } catch (err) {
+      } catch {
         if (!cancelled) {
           setIsInitializing(false);
-          showToast(err instanceof Error ? err.message : 'Unable to load offline storage.', 'error');
         }
       }
     })();
@@ -139,35 +271,120 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [showToast]);
+  }, [loadUserWorkspace]);
+
+  // Flush pending per-pattern state to server when tab hides/closes
+  const flushDirtyState = useCallback(async (keepalive = false) => {
+    const dirty = dirtyProjectRef.current;
+    if (!dirty) return;
+    dirtyProjectRef.current = null;
+    try {
+      await savePatternStateToServer(
+        dirty.id,
+        {
+          currentPage: dirty.currentPage,
+          pageCount: dirty.pageCount,
+          cursor: dirty.cursor,
+          counters: dirty.counters,
+          notes: dirty.notes,
+        },
+        keepalive
+      );
+      setSyncStatus('synced');
+    } catch {
+      dirtyProjectRef.current = dirty;
+      setSyncStatus('offline');
+    }
+  }, []);
+
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flushDirtyState(true);
+      } else if (document.visibilityState === 'visible' && currentUserRef.current && !dirtyProjectRef.current) {
+        // Refresh from server when switching back to this device so cross-device changes appear
+        fetchServerPatterns()
+          .then(({ patterns }) => {
+            setProjects((prev) => {
+              const prevMap = new Map(prev.map((p) => [p.id, p]));
+              return patterns.map((summary) => {
+                const existing = prevMap.get(summary.id);
+                if (existing && existing.updatedAt >= summary.updatedAt) {
+                  return {
+                    ...existing,
+                    name: summary.name,
+                    sharedWithUsernames: summary.sharedWithUsernames,
+                  };
+                }
+                return mergeSummaryWithCache(summary, existing);
+              });
+            });
+            setSyncStatus('synced');
+          })
+          .catch(() => {});
+      }
+    };
+    const handlePageHide = () => {
+      flushDirtyState(true);
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, [flushDirtyState]);
 
   const activeProject = projects.find((p) => p.id === activeProjectId) || projects[0] || null;
 
   const updateActiveProject = useCallback(
     (updater: (prev: PatternProject) => PatternProject) => {
+      const user = currentUserRef.current;
+      const targetId = activeProjectIdRef.current;
+      if (!user) return;
+
       setProjects((prev) => {
-        const current = prev.find((p) => p.id === activeProjectId) || prev[0];
+        const current = prev.find((p) => p.id === targetId) || prev[0];
         if (!current) return prev;
         const next = { ...updater(current), updatedAt: Date.now() };
+        dirtyProjectRef.current = next;
+        setSyncStatus('saving');
+        cacheProjectForUser(user.id, next).catch(() => {});
+
         if (saveTimerRef.current) {
           window.clearTimeout(saveTimerRef.current);
         }
         saveTimerRef.current = window.setTimeout(() => {
-          saveProject(next).catch(() => {});
-        }, 180);
+          flushDirtyState(false);
+        }, 350);
+
         return prev.map((p) => (p.id === next.id ? next : p));
       });
     },
-    [activeProjectId]
+    [flushDirtyState]
   );
 
-  const handleSelectProject = (id: string) => {
+  const handleSelectProject = async (id: string) => {
+    const user = currentUserRef.current;
+    if (!user) return;
+    await flushDirtyState(false);
     setActiveProjectId(id);
-    setStoredActiveProjectId(id);
+    setStoredActiveProjectId(user.id, id);
     setActiveNoteId(null);
+
+    setActivePatternOnServer(id).catch(() => {});
+    const target = projects.find((p) => p.id === id);
+    if (target && target.fileData.byteLength === 0) {
+      ensureBinaryLoaded(user.id, target).catch((err) => {
+        showToast(err instanceof Error ? err.message : 'Unable to load pattern file.', 'error');
+      });
+    }
   };
 
   const handleUploadFile = async (file: File) => {
+    const user = currentUserRef.current;
+    if (!user) return;
+
     const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
     const isImage =
       file.type.startsWith('image/') ||
@@ -179,56 +396,95 @@ export default function App() {
 
     const buffer = await file.arrayBuffer();
     const cleanName = file.name.replace(/\.[^.]+$/, '') || 'Knitting Pattern';
-    const newProject: PatternProject = {
-      id: createId(),
+    const initialCursor: CursorState = {
+      ...DEFAULT_CURSOR_STATE,
+      yPercent: isPdf ? 20 : 50,
+      rowDirection: isPdf ? 'top-down' : 'bottom-up',
+    };
+    const initialCounters: CounterState = {
+      ...DEFAULT_COUNTER_STATE,
+      rowCount: 1,
+      targetRows: null,
+      stitchCount: 1,
+      targetStitches: null,
+    };
+
+    const serverMeta = await uploadPatternToServer({
       name: cleanName,
       sourceType: isPdf ? 'pdf' : 'image',
       mimeType: file.type || (isPdf ? 'application/pdf' : 'image/png'),
-      fileData: buffer,
       pageCount: 1,
+      fileData: buffer,
       currentPage: 1,
-      cursor: {
-        ...DEFAULT_CURSOR_STATE,
-        yPercent: isPdf ? 20 : 50,
-        rowDirection: isPdf ? 'top-down' : 'bottom-up',
-      },
-      counters: {
-        ...DEFAULT_COUNTER_STATE,
-        rowCount: 1,
-        targetRows: null,
-        stitchCount: 1,
-        targetStitches: null,
-      },
+      cursor: initialCursor,
+      counters: initialCounters,
       notes: [],
-      updatedAt: Date.now(),
+    });
+
+    const newProject: PatternProject = {
+      ...mergeSummaryWithCache(serverMeta, undefined),
+      fileData: buffer,
     };
 
-    await saveProject(newProject);
+    await cacheProjectForUser(user.id, newProject);
     setProjects((prev) => [newProject, ...prev]);
     setActiveProjectId(newProject.id);
-    setStoredActiveProjectId(newProject.id);
+    setStoredActiveProjectId(user.id, newProject.id);
     setActiveNoteId(null);
-    showToast(`Loaded "${cleanName}"`);
+    setSyncStatus('synced');
+    showToast(`Saved "${cleanName}" to your library.`);
   };
 
   const handleDeleteProject = async (id: string) => {
-    await deleteStoredProject(id);
+    const user = currentUserRef.current;
+    if (!user) return;
+    await deletePatternOnServer(id);
+    await removeCachedProjectForUser(user.id, id);
     setProjects((prev) => {
       const remaining = prev.filter((p) => p.id !== id);
       if (id === activeProjectId && remaining.length > 0) {
-        setActiveProjectId(remaining[0].id);
-        setStoredActiveProjectId(remaining[0].id);
+        const nextId = remaining[0].id;
+        setActiveProjectId(nextId);
+        setStoredActiveProjectId(user.id, nextId);
+        setActivePatternOnServer(nextId).catch(() => {});
+        if (remaining[0].fileData.byteLength === 0) {
+          ensureBinaryLoaded(user.id, remaining[0]).catch(() => {});
+        }
       }
       return remaining;
     });
   };
 
   const handleRenameProject = async (id: string, newName: string) => {
-    const target = projects.find((p) => p.id === id);
-    if (!target) return;
-    const updated = { ...target, name: newName, updatedAt: Date.now() };
-    await saveProject(updated);
-    setProjects((prev) => prev.map((p) => (p.id === id ? updated : p)));
+    const user = currentUserRef.current;
+    if (!user) return;
+    const res = await updatePatternMetaOnServer(id, { name: newName });
+    setProjects((prev) =>
+      prev.map((p) => {
+        if (p.id !== id) return p;
+        const updated = { ...p, name: res.name, updatedAt: res.updatedAt };
+        cacheProjectForUser(user.id, updated).catch(() => {});
+        return updated;
+      })
+    );
+  };
+
+  const handleUpdateSharing = async (id: string, sharedWithUsernames: string[]) => {
+    const res = await updatePatternMetaOnServer(id, { sharedWithUsernames });
+    setProjects((prev) =>
+      prev.map((p) =>
+        p.id === id ? { ...p, sharedWithUsernames: res.sharedWithUsernames } : p
+      )
+    );
+  };
+
+  const handleLogout = async () => {
+    await flushDirtyState(false);
+    await logoutAccount();
+    setCurrentUser(null);
+    setProjects([]);
+    setActiveProjectId('');
+    setActiveNoteId(null);
   };
 
   const handleCursorChange = useCallback(
@@ -284,7 +540,6 @@ export default function App() {
         let nextX = proj.cursor.xPercent;
 
         if (proj.cursor.linkStitchToCursor && !proj.cursor.locked && actualDelta !== 0) {
-          // Charts count stitches right-to-left on RS rows
           nextX = Math.max(
             0,
             Math.min(100, Number((proj.cursor.xPercent - actualDelta * proj.cursor.stepXPercent).toFixed(2)))
@@ -398,7 +653,11 @@ export default function App() {
     if (!activeProject || isExporting) return;
     setIsExporting(true);
     try {
-      const savedName = await exportAnnotatedPdf(activeProject, fileName);
+      const target =
+        activeProject.fileData.byteLength > 0 || !currentUser
+          ? activeProject
+          : await ensureBinaryLoaded(currentUser.id, activeProject);
+      const savedName = await exportAnnotatedPdf(target, fileName);
       setIsExportModalOpen(false);
       showToast(`Saved ${savedName} with side margin notes.`);
     } catch (err) {
@@ -418,7 +677,7 @@ export default function App() {
       ) {
         return;
       }
-      if (!activeProject) return;
+      if (!activeProject || !currentUser) return;
 
       if (e.key === 'ArrowUp') {
         e.preventDefault();
@@ -437,9 +696,8 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeProject, handleNudgeCursor, handleStepRow]);
+  }, [activeProject, currentUser, handleNudgeCursor, handleStepRow]);
 
-  // Quick-upload handler from top bar
   const onQuickFileInput = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -452,10 +710,32 @@ export default function App() {
     }
   };
 
-  if (isInitializing || !activeProject) {
+  if (isInitializing) {
     return (
       <div className="h-dvh flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300">
         <p className="text-sm font-medium">Loading knitting workspace...</p>
+      </div>
+    );
+  }
+
+  if (!currentUser) {
+    return (
+      <>
+        <AuthScreen
+          onAuthenticated={(user) => {
+            setCurrentUser(user);
+            loadUserWorkspace(user);
+          }}
+        />
+        <OfflineIndicator />
+      </>
+    );
+  }
+
+  if (!activeProject) {
+    return (
+      <div className="h-dvh flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300">
+        <p className="text-sm font-medium">Preparing your patterns...</p>
       </div>
     );
   }
@@ -482,11 +762,11 @@ export default function App() {
         </a>
 
         {/* Zone 2: Clean single-line workspace links */}
-        <nav aria-label="Workspace actions" className="flex items-center gap-4 sm:gap-6 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 min-w-0">
+        <nav aria-label="Workspace actions" className="flex items-center gap-3 sm:gap-6 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 min-w-0">
           <button
             type="button"
             onClick={() => setIsLibraryOpen(true)}
-            className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer max-w-[140px] sm:max-w-[240px]"
+            className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer max-w-[120px] sm:max-w-[220px]"
             title={`Switch pattern (${activeProject.name})`}
           >
             <FolderOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -511,6 +791,16 @@ export default function App() {
             {theme === 'light' ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
             <span className="hidden md:inline">{theme === 'light' ? 'Low Light' : 'Daylight'}</span>
           </button>
+
+          <button
+            type="button"
+            onClick={handleLogout}
+            title={`Signed in as @${currentUser.username} · Sign out`}
+            className="hidden md:inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>@{currentUser.username}</span>
+          </button>
         </nav>
 
         {/* Zone 3: Install App + Primary Export CTA */}
@@ -531,31 +821,37 @@ export default function App() {
       {/* Main Split Workspace */}
       <main className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
         {/* Pattern Document Stage */}
-        <div className="flex-1 min-w-0 min-h-0 flex flex-col">
-          <PatternCanvas
-            projectId={activeProject.id}
-            sourceType={activeProject.sourceType}
-            mimeType={activeProject.mimeType}
-            fileData={activeProject.fileData}
-            currentPage={activeProject.currentPage}
-            pageCount={activeProject.pageCount}
-            cursor={activeProject.cursor}
-            rowCount={activeProject.counters.rowCount}
-            stitchCount={activeProject.counters.stitchCount}
-            notes={activeProject.notes}
-            activeNoteId={activeNoteId}
-            onPageCountDetected={handlePageCountDetected}
-            onPageChange={handlePageChange}
-            onCursorChange={handleCursorChange}
-            onSelectNote={(note) => {
-              handleJumpToNote(note);
-              if (window.innerWidth < 1024) {
-                setMobileSheet('notes');
-              } else if (rightRailMode === 'counters') {
-                setRightRailMode('split');
-              }
-            }}
-          />
+        <div className="flex-1 min-w-0 min-h-0 flex flex-col relative">
+          {isLoadingFile || activeProject.fileData.byteLength === 0 ? (
+            <div className="flex-1 flex items-center justify-center bg-slate-100/80 dark:bg-slate-950 text-sm text-slate-600 dark:text-slate-400">
+              Loading pattern file...
+            </div>
+          ) : (
+            <PatternCanvas
+              projectId={activeProject.id}
+              sourceType={activeProject.sourceType}
+              mimeType={activeProject.mimeType}
+              fileData={activeProject.fileData}
+              currentPage={activeProject.currentPage}
+              pageCount={activeProject.pageCount}
+              cursor={activeProject.cursor}
+              rowCount={activeProject.counters.rowCount}
+              stitchCount={activeProject.counters.stitchCount}
+              notes={activeProject.notes}
+              activeNoteId={activeNoteId}
+              onPageCountDetected={handlePageCountDetected}
+              onPageChange={handlePageChange}
+              onCursorChange={handleCursorChange}
+              onSelectNote={(note) => {
+                handleJumpToNote(note);
+                if (window.innerWidth < 1024) {
+                  setMobileSheet('notes');
+                } else if (rightRailMode === 'counters') {
+                  setRightRailMode('split');
+                }
+              }}
+            />
+          )}
         </div>
 
         {/* Desktop Side Rail: Stitch/Row Counters + Margin Notes */}
@@ -596,6 +892,17 @@ export default function App() {
                 Notes ({activeProject.notes.length})
               </button>
             </div>
+          </div>
+
+          <div className="px-4 py-1.5 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between text-[11px] font-mono-tabular text-slate-400 dark:text-slate-500">
+            <span>@{currentUser.username}</span>
+            <span>
+              {syncStatus === 'saving'
+                ? 'Syncing state...'
+                : syncStatus === 'offline'
+                ? 'Saved offline'
+                : 'Synced across devices'}
+            </span>
           </div>
 
           <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
@@ -643,9 +950,8 @@ export default function App() {
         </aside>
       </main>
 
-      {/* Mobile Compact Thumb Zone Bar (<= 64px, keeping total sticky chrome <= 15%) */}
+      {/* Mobile Compact Thumb Zone Bar */}
       <div className="lg:hidden h-16 px-2.5 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md flex items-center justify-between gap-2 shrink-0 pb-safe">
-        {/* Quick Row Stepper */}
         <div className="flex items-center gap-1.5">
           <button
             type="button"
@@ -677,7 +983,6 @@ export default function App() {
           </button>
         </div>
 
-        {/* Quick Stitch Increment & Drawers */}
         <div className="flex items-center gap-1.5">
           <button
             type="button"
@@ -809,6 +1114,7 @@ export default function App() {
       {/* Project Library & File Import Modal */}
       <ProjectLibraryModal
         isOpen={isLibraryOpen}
+        currentUser={currentUser}
         projects={projects}
         activeProjectId={activeProject.id}
         onClose={() => setIsLibraryOpen(false)}
@@ -816,6 +1122,8 @@ export default function App() {
         onUploadFile={handleUploadFile}
         onDeleteProject={handleDeleteProject}
         onRenameProject={handleRenameProject}
+        onUpdateSharing={handleUpdateSharing}
+        onLogout={handleLogout}
       />
 
       {/* Export PDF Filename Prompt Modal */}

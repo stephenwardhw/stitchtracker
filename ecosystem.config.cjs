@@ -20,8 +20,8 @@ module.exports = {
   apps: [
     {
       name: 'stitch',
-      script: './node_modules/vite/bin/vite.js',
-      args: 'preview --port 3006 --host 0.0.0.0',
+      script: './node_modules/tsx/dist/cli.mjs',
+      args: 'server.ts',
       cwd: __dirname,
       instances: 1,
       exec_mode: 'fork',

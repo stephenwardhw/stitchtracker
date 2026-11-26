@@ -1,10 +1,15 @@
 import { PatternProject } from '../types/pattern';
 
-const DB_NAME = 'rowline-knitting-db';
+const DB_NAME = 'rowline-knitting-db-v2';
 const DB_VERSION = 1;
-const STORE_NAME = 'projects';
-const ACTIVE_PROJECT_KEY = 'rowline_active_project_id';
+const STORE_NAME = 'user_projects';
 const THEME_KEY = 'rowline_theme';
+
+interface CachedProjectRecord {
+  cacheKey: string; // `${userId}:${projectId}`
+  userId: string;
+  project: PatternProject;
+}
 
 function openDB(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -12,7 +17,8 @@ function openDB(): Promise<IDBDatabase> {
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains(STORE_NAME)) {
-        db.createObjectStore(STORE_NAME, { keyPath: 'id' });
+        const store = db.createObjectStore(STORE_NAME, { keyPath: 'cacheKey' });
+        store.createIndex('by_user', 'userId', { unique: false });
       }
     };
     request.onsuccess = () => resolve(request.result);
@@ -20,54 +26,60 @@ function openDB(): Promise<IDBDatabase> {
   });
 }
 
-export async function getAllProjects(): Promise<PatternProject[]> {
+export async function getCachedProjectsForUser(userId: string): Promise<PatternProject[]> {
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readonly');
     const store = tx.objectStore(STORE_NAME);
-    const req = store.getAll();
+    const index = store.index('by_user');
+    const req = index.getAll(userId);
     req.onsuccess = () => {
-      const list = (req.result as PatternProject[]) || [];
-      list.sort((a, b) => b.updatedAt - a.updatedAt);
+      const records = (req.result as CachedProjectRecord[]) || [];
+      const list = records.map((r) => r.project).sort((a, b) => b.updatedAt - a.updatedAt);
       resolve(list);
     };
     req.onerror = () => reject(req.error);
   });
 }
 
-export async function saveProject(project: PatternProject): Promise<void> {
+export async function cacheProjectForUser(userId: string, project: PatternProject): Promise<void> {
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');
     const store = tx.objectStore(STORE_NAME);
-    const req = store.put(project);
+    const record: CachedProjectRecord = {
+      cacheKey: `${userId}:${project.id}`,
+      userId,
+      project,
+    };
+    const req = store.put(record);
     req.onsuccess = () => resolve();
     req.onerror = () => reject(req.error);
   });
 }
 
-export async function deleteProject(id: string): Promise<void> {
+export async function removeCachedProjectForUser(userId: string, projectId: string): Promise<void> {
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');
     const store = tx.objectStore(STORE_NAME);
-    const req = store.delete(id);
+    const req = store.delete(`${userId}:${projectId}`);
     req.onsuccess = () => resolve();
     req.onerror = () => reject(req.error);
   });
 }
 
-export function getStoredActiveProjectId(): string | null {
+export function getStoredActiveProjectId(userId: string): string | null {
   try {
-    return localStorage.getItem(ACTIVE_PROJECT_KEY);
+    return localStorage.getItem(`rowline_active_project_${userId}`);
   } catch {
     return null;
   }
 }
 
-export function setStoredActiveProjectId(id: string): void {
+export function setStoredActiveProjectId(userId: string, id: string): void {
   try {
-    localStorage.setItem(ACTIVE_PROJECT_KEY, id);
+    localStorage.setItem(`rowline_active_project_${userId}`, id);
   } catch {
     // ignore storage quota errors
   }

@@ -39,6 +39,13 @@ export interface PatternNote {
   updatedAt: number;
 }
 
+export interface AuthUser {
+  id: string;
+  username: string;
+  displayName: string;
+  lastActivePatternId: string | null;
+}
+
 export interface PatternProject {
   id: string;
   name: string;
@@ -52,6 +59,9 @@ export interface PatternProject {
   notes: PatternNote[];
   updatedAt: number;
   isSample?: boolean;
+  isOwner?: boolean;
+  ownerUsername?: string;
+  sharedWithUsernames?: string[];
 }
 
 export const DEFAULT_CURSOR_STATE: CursorState = {
