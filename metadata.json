@@ -1,0 +1,6 @@
+{
+  "name": "Rowline",
+  "description": "Cross-platform knitting stitch and row counter with movable pattern cursors, margin notes, combined PDF export, and offline PWA support.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

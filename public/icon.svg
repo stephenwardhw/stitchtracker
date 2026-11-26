@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect width="512" height="512" rx="112" fill="#0F5C6E"/>
+  <rect x="64" y="64" width="384" height="384" rx="56" fill="#0D4B59" stroke="#2B7A8C" stroke-width="4"/>
+  <!-- Crosshair guide lines -->
+  <line x1="96" y1="272" x2="416" y2="272" stroke="#F59E0B" stroke-width="14" stroke-linecap="round" opacity="0.92"/>
+  <line x1="256" y1="96" x2="256" y2="416" stroke="#38BDF8" stroke-width="10" stroke-linecap="round" opacity="0.88"/>
+  <!-- Knit stitch V-chevrons -->
+  <path d="M168 152L224 212L168 212" stroke="#F8FAFC" stroke-width="22" stroke-linecap="round" stroke-linejoin="round" opacity="0.35"/>
+  <path d="M196 156L256 226L316 156" stroke="#F8FAFC" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M196 300L256 370L316 300" stroke="#F8FAFC" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Intersection target node -->
+  <circle cx="256" cy="272" r="22" fill="#0F5C6E" stroke="#F59E0B" stroke-width="10"/>
+  <circle cx="256" cy="272" r="7" fill="#F8FAFC"/>
+</svg>

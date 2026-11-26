@@ -1,0 +1,80 @@
+export type PatternSourceType = 'pdf' | 'image';
+export type RowDirection = 'bottom-up' | 'top-down';
+export type CursorColor = 'amber' | 'sky' | 'teal' | 'rose';
+
+export interface CursorState {
+  xPercent: number;
+  yPercent: number;
+  showHorizontal: boolean;
+  showVertical: boolean;
+  locked: boolean;
+  stepYPercent: number;
+  stepXPercent: number;
+  bandHeightPercent: number;
+  linkRowToCursor: boolean;
+  linkStitchToCursor: boolean;
+  rowDirection: RowDirection;
+  color: CursorColor;
+}
+
+export interface CounterState {
+  rowCount: number;
+  targetRows: number | null;
+  stitchCount: number;
+  targetStitches: number | null;
+  repeatCount: number;
+  repeatLabel: string;
+  repeatTarget: number | null;
+}
+
+export interface PatternNote {
+  id: string;
+  pageNumber: number;
+  yPercent: number;
+  xPercent: number;
+  rowNumber: number | null;
+  stitchNumber: number | null;
+  text: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface PatternProject {
+  id: string;
+  name: string;
+  sourceType: PatternSourceType;
+  mimeType: string;
+  fileData: ArrayBuffer;
+  pageCount: number;
+  currentPage: number;
+  cursor: CursorState;
+  counters: CounterState;
+  notes: PatternNote[];
+  updatedAt: number;
+  isSample?: boolean;
+}
+
+export const DEFAULT_CURSOR_STATE: CursorState = {
+  xPercent: 48,
+  yPercent: 68,
+  showHorizontal: true,
+  showVertical: true,
+  locked: false,
+  stepYPercent: 3.1,
+  stepXPercent: 4.0,
+  bandHeightPercent: 2.6,
+  linkRowToCursor: true,
+  linkStitchToCursor: false,
+  rowDirection: 'bottom-up',
+  color: 'amber',
+};
+
+export const DEFAULT_COUNTER_STATE: CounterState = {
+  rowCount: 1,
+  targetRows: 20,
+  stitchCount: 1,
+  targetStitches: 16,
+  repeatCount: 1,
+  repeatLabel: 'Cable Repeat',
+  repeatTarget: 8,
+};
