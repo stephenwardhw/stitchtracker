@@ -1,7 +1,8 @@
-import crypto from 'crypto';
 import fs from 'fs/promises';
+import mysql, { type Pool, type PoolConnection, type ResultSetHeader, type RowDataPacket } from 'mysql2/promise';
 import path from 'path';
 import type {
+  AdminUserSummary,
   CounterState,
   CursorState,
   PatternNote,
@@ -45,103 +46,1156 @@ export interface UserPatternStateRecord {
   updatedAt: number;
 }
 
-export interface StoreSchema {
-  users: Record<string, UserRecord>;
-  patterns: Record<string, PatternMetadataRecord>;
-  states: Record<string, UserPatternStateRecord>;
+export interface AccessiblePatternRow {
+  pattern: PatternMetadataRecord;
+  ownerUsername: string;
+  sharedWithUsernames: string[];
+  state: UserPatternStateRecord | null;
 }
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const FILES_DIR = path.resolve(DATA_DIR, 'files');
-const STORE_PATH = path.resolve(DATA_DIR, 'store.json');
-
-let storeCache: StoreSchema | null = null;
-let writeChain: Promise<void> = Promise.resolve();
-
-async function ensureDirs(): Promise<void> {
-  await fs.mkdir(FILES_DIR, { recursive: true });
+export class DatabaseUnavailableError extends Error {
+  constructor(message = 'Local MySQL database is not reachable. Check your .env MySQL settings.', options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = 'DatabaseUnavailableError';
+  }
 }
 
-export function resolveSafePatternFilePath(patternId: string): string {
+interface LegacyStoreSchema {
+  users?: Record<string, Partial<UserRecord>>;
+  patterns?: Record<string, Partial<PatternMetadataRecord>>;
+  states?: Record<string, Partial<UserPatternStateRecord>>;
+}
+
+interface MysqlConfig {
+  host: string;
+  port: number;
+  user: string;
+  password: string;
+  database: string;
+}
+
+const LEGACY_DATA_DIR = path.resolve(process.cwd(), 'data');
+const LEGACY_FILES_DIR = path.resolve(LEGACY_DATA_DIR, 'files');
+const LEGACY_STORE_PATH = path.resolve(LEGACY_DATA_DIR, 'store.json');
+
+let pool: Pool | null = null;
+let initPromise: Promise<Pool> | null = null;
+
+function getMysqlConfig(): MysqlConfig {
+  const host = (process.env.MYSQL_HOST || '127.0.0.1').trim();
+  const portRaw = Number(process.env.MYSQL_PORT || '3306');
+  const port = Number.isFinite(portRaw) && portRaw > 0 ? Math.floor(portRaw) : 3306;
+  const user = (process.env.MYSQL_USER || 'rowline').trim();
+  const password = process.env.MYSQL_PASSWORD ?? '';
+  const database = (process.env.MYSQL_DATABASE || 'rowline').trim();
+
+  if (!/^[a-zA-Z0-9_]{1,64}$/.test(database)) {
+    throw new Error('MYSQL_DATABASE must be 1–64 alphanumeric or underscore characters.');
+  }
+
+  return { host, port, user, password, database };
+}
+
+function isConnFailure(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: string }).code;
+  return (
+    code === 'ECONNREFUSED' ||
+    code === 'ENOTFOUND' ||
+    code === 'ETIMEDOUT' ||
+    code === 'EHOSTUNREACH' ||
+    code === 'PROTOCOL_CONNECTION_LOST' ||
+    code === 'ER_ACCESS_DENIED_ERROR' ||
+    code === 'ER_BAD_DB_ERROR'
+  );
+}
+
+function wrapDbError(err: unknown, context: string): never {
+  if (err instanceof DatabaseUnavailableError) throw err;
+  console.error(`[MySQL] ${context}:`, err);
+  if (isConnFailure(err)) {
+    throw new DatabaseUnavailableError(
+      'Unable to connect to local MySQL database. Verify MySQL is running and .env MYSQL_* settings are correct.',
+      { cause: err }
+    );
+  }
+  throw new Error('Database operation failed.', { cause: err });
+}
+
+function resolveSafeLegacyFilePath(patternId: string): string {
   if (!/^[a-zA-Z0-9_-]{4,80}$/.test(patternId)) {
     throw new Error('Invalid pattern ID');
   }
-  const resolved = path.resolve(FILES_DIR, `${patternId}.bin`);
-  if (!resolved.startsWith(FILES_DIR + path.sep)) {
+  const resolved = path.resolve(LEGACY_FILES_DIR, `${patternId}.bin`);
+  if (!resolved.startsWith(LEGACY_FILES_DIR + path.sep)) {
     throw new Error('Unsafe pattern file path');
   }
   return resolved;
 }
 
-export async function loadStore(): Promise<StoreSchema> {
-  if (storeCache) return storeCache;
-  await ensureDirs();
-  try {
-    const raw = await fs.readFile(STORE_PATH, 'utf8');
-    const parsed = JSON.parse(raw) as Partial<StoreSchema>;
-    const rawUsers = parsed.users && typeof parsed.users === 'object' ? parsed.users : {};
-    const normalizedUsers: Record<string, UserRecord> = {};
-    for (const [uid, rec] of Object.entries(rawUsers)) {
-      if (!rec || typeof rec !== 'object') continue;
-      normalizedUsers[uid] = {
-        ...rec,
-        role: rec.role === 'admin' ? 'admin' : 'user',
-        tokenVersion: typeof rec.tokenVersion === 'number' ? rec.tokenVersion : 0,
-        resetTokenHash: typeof rec.resetTokenHash === 'string' ? rec.resetTokenHash : null,
-        resetTokenExpiresAt:
-          typeof rec.resetTokenExpiresAt === 'number' ? rec.resetTokenExpiresAt : null,
-      };
+function parseJsonCol<T>(raw: unknown, fallback: T): T {
+  if (raw === null || raw === undefined) return fallback;
+  if (typeof raw === 'string') {
+    try {
+      return JSON.parse(raw) as T;
+    } catch {
+      return fallback;
     }
-    storeCache = {
-      users: normalizedUsers,
-      patterns: parsed.patterns && typeof parsed.patterns === 'object' ? parsed.patterns : {},
-      states: parsed.states && typeof parsed.states === 'object' ? parsed.states : {},
-    };
-  } catch {
-    storeCache = { users: {}, patterns: {}, states: {} };
   }
-  return storeCache;
+  if (typeof raw === 'object') {
+    return raw as T;
+  }
+  return fallback;
 }
 
-export async function persistStore(mutate: (store: StoreSchema) => void): Promise<StoreSchema> {
-  const run = writeChain.then(async () => {
-    const store = await loadStore();
-    mutate(store);
-    await ensureDirs();
-    const tmpPath = `${STORE_PATH}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-    await fs.writeFile(tmpPath, JSON.stringify(store, null, 2), 'utf8');
-    await fs.rename(tmpPath, STORE_PATH);
-    return store;
+function mapUserRow(row: RowDataPacket): UserRecord {
+  return {
+    id: String(row.id),
+    username: String(row.username),
+    displayName: String(row.display_name),
+    role: row.role === 'admin' ? 'admin' : 'user',
+    passwordHash: String(row.password_hash),
+    tokenVersion: Number(row.token_version ?? 0),
+    resetTokenHash: row.reset_token_hash ? String(row.reset_token_hash) : null,
+    resetTokenExpiresAt:
+      row.reset_token_expires_at !== null && row.reset_token_expires_at !== undefined
+        ? Number(row.reset_token_expires_at)
+        : null,
+    lastActivePatternId: row.last_active_pattern_id ? String(row.last_active_pattern_id) : null,
+    createdAt: Number(row.created_at),
+  };
+}
+
+async function createSchemaTables(dbPool: Pool): Promise<void> {
+  await dbPool.execute(`
+    CREATE TABLE IF NOT EXISTS users (
+      id VARCHAR(64) NOT NULL PRIMARY KEY,
+      username VARCHAR(64) NOT NULL UNIQUE,
+      display_name VARCHAR(128) NOT NULL,
+      role ENUM('admin', 'user') NOT NULL DEFAULT 'user',
+      password_hash VARCHAR(255) NOT NULL,
+      token_version INT NOT NULL DEFAULT 0,
+      reset_token_hash VARCHAR(128) NULL,
+      reset_token_expires_at BIGINT NULL,
+      last_active_pattern_id VARCHAR(80) NULL,
+      created_at BIGINT NOT NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await dbPool.execute(`
+    CREATE TABLE IF NOT EXISTS patterns (
+      id VARCHAR(80) NOT NULL PRIMARY KEY,
+      owner_id VARCHAR(64) NOT NULL,
+      name VARCHAR(255) NOT NULL,
+      source_type ENUM('pdf', 'image') NOT NULL,
+      mime_type VARCHAR(128) NOT NULL,
+      page_count INT NOT NULL DEFAULT 1,
+      is_sample TINYINT(1) NOT NULL DEFAULT 0,
+      created_at BIGINT NOT NULL,
+      updated_at BIGINT NOT NULL,
+      INDEX idx_patterns_owner (owner_id),
+      CONSTRAINT fk_patterns_owner
+        FOREIGN KEY (owner_id) REFERENCES users (id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await dbPool.execute(`
+    CREATE TABLE IF NOT EXISTS pattern_files (
+      pattern_id VARCHAR(80) NOT NULL PRIMARY KEY,
+      file_data LONGBLOB NOT NULL,
+      CONSTRAINT fk_pattern_files_pattern
+        FOREIGN KEY (pattern_id) REFERENCES patterns (id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await dbPool.execute(`
+    CREATE TABLE IF NOT EXISTS pattern_shares (
+      pattern_id VARCHAR(80) NOT NULL,
+      user_id VARCHAR(64) NOT NULL,
+      PRIMARY KEY (pattern_id, user_id),
+      INDEX idx_pattern_shares_user (user_id),
+      CONSTRAINT fk_pattern_shares_pattern
+        FOREIGN KEY (pattern_id) REFERENCES patterns (id) ON DELETE CASCADE,
+      CONSTRAINT fk_pattern_shares_user
+        FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await dbPool.execute(`
+    CREATE TABLE IF NOT EXISTS user_pattern_states (
+      user_id VARCHAR(64) NOT NULL,
+      pattern_id VARCHAR(80) NOT NULL,
+      current_page INT NOT NULL DEFAULT 1,
+      cursor_json JSON NOT NULL,
+      counters_json JSON NOT NULL,
+      notes_json JSON NOT NULL,
+      updated_at BIGINT NOT NULL,
+      PRIMARY KEY (user_id, pattern_id),
+      CONSTRAINT fk_ups_user
+        FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
+      CONSTRAINT fk_ups_pattern
+        FOREIGN KEY (pattern_id) REFERENCES patterns (id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+}
+
+export async function migrateLegacyStoreToMysql(dbPool?: Pool): Promise<{
+  migrated: boolean;
+  users: number;
+  patterns: number;
+  states: number;
+}> {
+  let exists = false;
+  try {
+    await fs.access(LEGACY_STORE_PATH);
+    exists = true;
+  } catch {
+    exists = false;
+  }
+  if (!exists) {
+    return { migrated: false, users: 0, patterns: 0, states: 0 };
+  }
+
+  const activePool = dbPool ?? (await getPool());
+  const raw = await fs.readFile(LEGACY_STORE_PATH, 'utf8');
+  const parsed = JSON.parse(raw) as LegacyStoreSchema;
+
+  const userList = Object.values(parsed.users || {});
+  const patternList = Object.values(parsed.patterns || {});
+  const stateList = Object.values(parsed.states || {});
+
+  let migratedUsers = 0;
+  let migratedPatterns = 0;
+  let migratedStates = 0;
+
+  const conn = await activePool.getConnection();
+  try {
+    await conn.beginTransaction();
+
+    for (const u of userList) {
+      if (!u?.id || !u?.username || !u?.passwordHash) continue;
+      const [res] = await conn.execute<ResultSetHeader>(
+        `INSERT IGNORE INTO users (
+          id, username, display_name, role, password_hash, token_version,
+          reset_token_hash, reset_token_expires_at, last_active_pattern_id, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          u.id,
+          u.username,
+          u.displayName || u.username,
+          u.role === 'admin' ? 'admin' : 'user',
+          u.passwordHash,
+          typeof u.tokenVersion === 'number' ? u.tokenVersion : 0,
+          u.resetTokenHash ?? null,
+          u.resetTokenExpiresAt ?? null,
+          u.lastActivePatternId ?? null,
+          typeof u.createdAt === 'number' ? u.createdAt : Date.now(),
+        ]
+      );
+      migratedUsers += res.affectedRows;
+    }
+
+    for (const p of patternList) {
+      if (!p?.id || !p?.ownerId || !p?.name) continue;
+      let fileBuf = Buffer.alloc(0);
+      try {
+        fileBuf = await fs.readFile(resolveSafeLegacyFilePath(p.id));
+      } catch {
+        fileBuf = Buffer.alloc(0);
+      }
+
+      const [res] = await conn.execute<ResultSetHeader>(
+        `INSERT IGNORE INTO patterns (
+          id, owner_id, name, source_type, mime_type, page_count, is_sample, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          p.id,
+          p.ownerId,
+          p.name,
+          p.sourceType === 'pdf' ? 'pdf' : 'image',
+          p.mimeType || (p.sourceType === 'pdf' ? 'application/pdf' : 'image/png'),
+          typeof p.pageCount === 'number' ? p.pageCount : 1,
+          p.isSample ? 1 : 0,
+          typeof p.createdAt === 'number' ? p.createdAt : Date.now(),
+          typeof p.updatedAt === 'number' ? p.updatedAt : Date.now(),
+        ]
+      );
+      migratedPatterns += res.affectedRows;
+
+      if (fileBuf.length > 0) {
+        await conn.execute(
+          `INSERT IGNORE INTO pattern_files (pattern_id, file_data) VALUES (?, ?)`,
+          [p.id, fileBuf]
+        );
+      }
+
+      for (const sharedUid of p.sharedWithUserIds || []) {
+        await conn.execute(
+          `INSERT IGNORE INTO pattern_shares (pattern_id, user_id) VALUES (?, ?)`,
+          [p.id, sharedUid]
+        );
+      }
+    }
+
+    for (const st of stateList) {
+      if (!st?.userId || !st?.patternId || !st.cursor || !st.counters) continue;
+      const [res] = await conn.execute<ResultSetHeader>(
+        `INSERT IGNORE INTO user_pattern_states (
+          user_id, pattern_id, current_page, cursor_json, counters_json, notes_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [
+          st.userId,
+          st.patternId,
+          typeof st.currentPage === 'number' ? st.currentPage : 1,
+          JSON.stringify(st.cursor),
+          JSON.stringify(st.counters),
+          JSON.stringify(Array.isArray(st.notes) ? st.notes : []),
+          typeof st.updatedAt === 'number' ? st.updatedAt : Date.now(),
+        ]
+      );
+      migratedStates += res.affectedRows;
+    }
+
+    await conn.commit();
+  } catch (err) {
+    await conn.rollback();
+    throw err;
+  } finally {
+    conn.release();
+  }
+
+  await fs.rename(LEGACY_STORE_PATH, `${LEGACY_STORE_PATH}.migrated.${Date.now()}`).catch(() => {});
+  return {
+    migrated: true,
+    users: migratedUsers,
+    patterns: migratedPatterns,
+    states: migratedStates,
+  };
+}
+
+export async function getPool(): Promise<Pool> {
+  if (pool) return pool;
+  if (initPromise) return initPromise;
+
+  initPromise = (async () => {
+    const cfg = getMysqlConfig();
+    let bootstrapConn: mysql.Connection | null = null;
+    try {
+      bootstrapConn = await mysql.createConnection({
+        host: cfg.host,
+        port: cfg.port,
+        user: cfg.user,
+        password: cfg.password,
+        connectTimeout: 10000,
+      });
+      await bootstrapConn.execute(
+        `CREATE DATABASE IF NOT EXISTS \`${cfg.database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`
+      );
+    } catch (err) {
+      // If user already has a pre-created DB and lacks CREATE DATABASE privilege, proceed to connect directly
+      const code = (err as { code?: string })?.code;
+      if (code !== 'ER_DBACCESS_DENIED_ERROR' && code !== 'ER_ACCESS_DENIED_ERROR') {
+        if (isConnFailure(err)) {
+          throw new DatabaseUnavailableError(
+            'Unable to connect to local MySQL database. Verify MySQL is running and .env MYSQL_* settings are correct.',
+            { cause: err }
+          );
+        }
+      }
+    } finally {
+      if (bootstrapConn) {
+        await bootstrapConn.end().catch(() => {});
+      }
+    }
+
+    const createdPool = mysql.createPool({
+      host: cfg.host,
+      port: cfg.port,
+      user: cfg.user,
+      password: cfg.password,
+      database: cfg.database,
+      waitForConnections: true,
+      connectionLimit: 10,
+      maxIdle: 10,
+      idleTimeout: 60000,
+      connectTimeout: 10000,
+    });
+
+    try {
+      await createSchemaTables(createdPool);
+      await migrateLegacyStoreToMysql(createdPool);
+      pool = createdPool;
+      return createdPool;
+    } catch (err) {
+      await createdPool.end().catch(() => {});
+      wrapDbError(err, 'initialize schema');
+    }
+  })().catch((err) => {
+    initPromise = null;
+    throw err;
   });
-  writeChain = run.then(
-    () => undefined,
-    () => undefined
-  );
-  return run;
+
+  return initPromise;
 }
 
-export async function savePatternBinary(patternId: string, buf: Buffer): Promise<void> {
-  await ensureDirs();
-  const target = resolveSafePatternFilePath(patternId);
-  const tmp = `${target}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-  await fs.writeFile(tmp, buf);
-  await fs.rename(tmp, target);
+export async function closePool(): Promise<void> {
+  if (pool) {
+    const p = pool;
+    pool = null;
+    initPromise = null;
+    await p.end();
+  }
 }
 
-export async function readPatternBinary(patternId: string): Promise<Buffer> {
-  const target = resolveSafePatternFilePath(patternId);
-  return fs.readFile(target);
+export async function getAuthStatusCounts(): Promise<{ totalUsers: number; adminCount: number }> {
+  try {
+    const db = await getPool();
+    const [rows] = await db.execute<RowDataPacket[]>(
+      `SELECT COUNT(*) AS totalUsers, COALESCE(SUM(CASE WHEN role = 'admin' THEN 1 ELSE 0 END), 0) AS adminCount FROM users`
+    );
+    const row = rows[0];
+    return {
+      totalUsers: Number(row?.totalUsers ?? 0),
+      adminCount: Number(row?.adminCount ?? 0),
+    };
+  } catch (err) {
+    wrapDbError(err, 'getAuthStatusCounts');
+  }
 }
 
-export async function deletePatternBinary(patternId: string): Promise<void> {
-  const target = resolveSafePatternFilePath(patternId);
-  await fs.unlink(target).catch(() => {});
+export async function findUserById(userId: string): Promise<UserRecord | null> {
+  try {
+    const db = await getPool();
+    const [rows] = await db.execute<RowDataPacket[]>(
+      `SELECT * FROM users WHERE id = ? LIMIT 1`,
+      [userId]
+    );
+    return rows.length > 0 ? mapUserRow(rows[0]) : null;
+  } catch (err) {
+    wrapDbError(err, 'findUserById');
+  }
 }
 
-export function stateKey(userId: string, patternId: string): string {
-  return `${userId}:${patternId}`;
+export async function findUserByUsername(username: string): Promise<UserRecord | null> {
+  try {
+    const db = await getPool();
+    const [rows] = await db.execute<RowDataPacket[]>(
+      `SELECT * FROM users WHERE username = ? LIMIT 1`,
+      [username]
+    );
+    return rows.length > 0 ? mapUserRow(rows[0]) : null;
+  } catch (err) {
+    wrapDbError(err, 'findUserByUsername');
+  }
 }
 
-export function canAccessPattern(userId: string, pattern: PatternMetadataRecord): boolean {
-  return pattern.ownerId === userId || pattern.sharedWithUserIds.includes(userId);
+export async function createUser(user: UserRecord): Promise<void> {
+  try {
+    const db = await getPool();
+    await db.execute(
+      `INSERT INTO users (
+        id, username, display_name, role, password_hash, token_version,
+        reset_token_hash, reset_token_expires_at, last_active_pattern_id, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        user.id,
+        user.username,
+        user.displayName,
+        user.role,
+        user.passwordHash,
+        user.tokenVersion,
+        user.resetTokenHash ?? null,
+        user.resetTokenExpiresAt ?? null,
+        user.lastActivePatternId ?? null,
+        user.createdAt,
+      ]
+    );
+  } catch (err) {
+    wrapDbError(err, 'createUser');
+  }
+}
+
+export async function updateUserPasswordAndBumpVersion(
+  userId: string,
+  passwordHash: string
+): Promise<UserRecord | null> {
+  try {
+    const db = await getPool();
+    await db.execute(
+      `UPDATE users
+       SET password_hash = ?,
+           token_version = token_version + 1,
+           reset_token_hash = NULL,
+           reset_token_expires_at = NULL
+       WHERE id = ?`,
+      [passwordHash, userId]
+    );
+    return await findUserById(userId);
+  } catch (err) {
+    wrapDbError(err, 'updateUserPasswordAndBumpVersion');
+  }
+}
+
+export async function saveUserResetToken(
+  userId: string,
+  tokenHash: string,
+  expiresAt: number
+): Promise<void> {
+  try {
+    const db = await getPool();
+    await db.execute(
+      `UPDATE users SET reset_token_hash = ?, reset_token_expires_at = ? WHERE id = ?`,
+      [tokenHash, expiresAt, userId]
+    );
+  } catch (err) {
+    wrapDbError(err, 'saveUserResetToken');
+  }
+}
+
+export async function setUserLastActivePattern(userId: string, patternId: string | null): Promise<void> {
+  try {
+    const db = await getPool();
+    await db.execute(`UPDATE users SET last_active_pattern_id = ? WHERE id = ?`, [
+      patternId,
+      userId,
+    ]);
+  } catch (err) {
+    wrapDbError(err, 'setUserLastActivePattern');
+  }
+}
+
+export async function claimInitialAdminForUser(userId: string): Promise<'claimed' | 'already_has_admin' | 'not_found'> {
+  try {
+    const db = await getPool();
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [adminRows] = await conn.execute<RowDataPacket[]>(
+        `SELECT id FROM users WHERE role = 'admin' FOR UPDATE`
+      );
+      if (adminRows.length > 0) {
+        await conn.rollback();
+        return 'already_has_admin';
+      }
+      const [res] = await conn.execute<ResultSetHeader>(
+        `UPDATE users SET role = 'admin' WHERE id = ?`,
+        [userId]
+      );
+      if (res.affectedRows === 0) {
+        await conn.rollback();
+        return 'not_found';
+      }
+      await conn.commit();
+      return 'claimed';
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+  } catch (err) {
+    wrapDbError(err, 'claimInitialAdminForUser');
+  }
+}
+
+export async function listUserDirectory(
+  excludeUserId: string
+): Promise<Array<{ username: string; displayName: string }>> {
+  try {
+    const db = await getPool();
+    const [rows] = await db.execute<RowDataPacket[]>(
+      `SELECT username, display_name FROM users WHERE id <> ? ORDER BY username ASC`,
+      [excludeUserId]
+    );
+    return rows.map((r) => ({
+      username: String(r.username),
+      displayName: String(r.display_name),
+    }));
+  } catch (err) {
+    wrapDbError(err, 'listUserDirectory');
+  }
+}
+
+export async function listAdminUsersWithStats(): Promise<{
+  users: AdminUserSummary[];
+  totalPatterns: number;
+}> {
+  try {
+    const db = await getPool();
+    const now = Date.now();
+    const [userRows] = await db.execute<RowDataPacket[]>(
+      `SELECT
+        u.id,
+        u.username,
+        u.display_name,
+        u.role,
+        u.created_at,
+        u.last_active_pattern_id,
+        u.reset_token_hash,
+        u.reset_token_expires_at,
+        (SELECT COUNT(*) FROM patterns p WHERE p.owner_id = u.id) AS owned_count,
+        (SELECT COUNT(*) FROM pattern_shares ps WHERE ps.user_id = u.id) AS shared_count
+       FROM users u
+       ORDER BY u.created_at ASC`
+    );
+    const [countRows] = await db.execute<RowDataPacket[]>(
+      `SELECT COUNT(*) AS totalPatterns FROM patterns`
+    );
+
+    const users: AdminUserSummary[] = userRows.map((row) => {
+      const expiresAt =
+        row.reset_token_expires_at !== null && row.reset_token_expires_at !== undefined
+          ? Number(row.reset_token_expires_at)
+          : null;
+      const hasActiveResetCode = Boolean(row.reset_token_hash && expiresAt && expiresAt > now);
+      return {
+        id: String(row.id),
+        username: String(row.username),
+        displayName: String(row.display_name),
+        role: row.role === 'admin' ? 'admin' : 'user',
+        createdAt: Number(row.created_at),
+        lastActivePatternId: row.last_active_pattern_id ? String(row.last_active_pattern_id) : null,
+        ownedPatternCount: Number(row.owned_count ?? 0),
+        sharedPatternCount: Number(row.shared_count ?? 0),
+        hasActiveResetCode,
+        resetTokenExpiresAt: hasActiveResetCode ? expiresAt : null,
+      };
+    });
+
+    return {
+      users,
+      totalPatterns: Number(countRows[0]?.totalPatterns ?? 0),
+    };
+  } catch (err) {
+    wrapDbError(err, 'listAdminUsersWithStats');
+  }
+}
+
+export async function getAdminUserSummaryById(userId: string): Promise<AdminUserSummary | null> {
+  const { users } = await listAdminUsersWithStats();
+  return users.find((u) => u.id === userId) || null;
+}
+
+export async function adminUpdateUser(
+  targetId: string,
+  patch: { displayName?: string; role?: UserRole }
+): Promise<{
+  status: 'ok' | 'not_found' | 'last_admin';
+  user?: UserRecord;
+  roleChanged?: boolean;
+}> {
+  try {
+    const db = await getPool();
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [rows] = await conn.execute<RowDataPacket[]>(
+        `SELECT * FROM users WHERE id = ? FOR UPDATE`,
+        [targetId]
+      );
+      if (rows.length === 0) {
+        await conn.rollback();
+        return { status: 'not_found' };
+      }
+      const current = mapUserRow(rows[0]);
+      const nextDisplayName = patch.displayName ?? current.displayName;
+      const nextRole = patch.role ?? current.role;
+      const roleChanged = nextRole !== current.role;
+
+      if (current.role === 'admin' && nextRole === 'user') {
+        const [admins] = await conn.execute<RowDataPacket[]>(
+          `SELECT id FROM users WHERE role = 'admin' FOR UPDATE`
+        );
+        if (admins.length <= 1) {
+          await conn.rollback();
+          return { status: 'last_admin' };
+        }
+      }
+
+      const nextVersion = roleChanged ? current.tokenVersion + 1 : current.tokenVersion;
+      await conn.execute(
+        `UPDATE users SET display_name = ?, role = ?, token_version = ? WHERE id = ?`,
+        [nextDisplayName, nextRole, nextVersion, targetId]
+      );
+      await conn.commit();
+
+      return {
+        status: 'ok',
+        roleChanged,
+        user: {
+          ...current,
+          displayName: nextDisplayName,
+          role: nextRole,
+          tokenVersion: nextVersion,
+        },
+      };
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+  } catch (err) {
+    wrapDbError(err, 'adminUpdateUser');
+  }
+}
+
+export async function deleteUserCascade(targetId: string): Promise<'deleted' | 'not_found' | 'last_admin'> {
+  try {
+    const db = await getPool();
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [rows] = await conn.execute<RowDataPacket[]>(
+        `SELECT id, role FROM users WHERE id = ? FOR UPDATE`,
+        [targetId]
+      );
+      if (rows.length === 0) {
+        await conn.rollback();
+        return 'not_found';
+      }
+      if (rows[0].role === 'admin') {
+        const [admins] = await conn.execute<RowDataPacket[]>(
+          `SELECT id FROM users WHERE role = 'admin' FOR UPDATE`
+        );
+        if (admins.length <= 1) {
+          await conn.rollback();
+          return 'last_admin';
+        }
+      }
+
+      // Clear last_active_pattern_id for any user pointing to a pattern owned by targetId
+      await conn.execute(
+        `UPDATE users u
+         INNER JOIN patterns p ON u.last_active_pattern_id = p.id
+         SET u.last_active_pattern_id = NULL
+         WHERE p.owner_id = ?`,
+        [targetId]
+      );
+
+      // ON DELETE CASCADE cleans up patterns, pattern_files, pattern_shares, user_pattern_states
+      await conn.execute(`DELETE FROM users WHERE id = ?`, [targetId]);
+      await conn.commit();
+      return 'deleted';
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+  } catch (err) {
+    wrapDbError(err, 'deleteUserCascade');
+  }
+}
+
+export async function listAccessiblePatternsForUser(userId: string): Promise<AccessiblePatternRow[]> {
+  try {
+    const db = await getPool();
+    const [patternRows] = await db.execute<RowDataPacket[]>(
+      `SELECT DISTINCT
+        p.id,
+        p.owner_id,
+        p.name,
+        p.source_type,
+        p.mime_type,
+        p.page_count,
+        p.is_sample,
+        p.created_at,
+        p.updated_at,
+        owner_u.username AS owner_username,
+        ups.current_page,
+        ups.cursor_json,
+        ups.counters_json,
+        ups.notes_json,
+        ups.updated_at AS state_updated_at
+       FROM patterns p
+       INNER JOIN users owner_u ON owner_u.id = p.owner_id
+       LEFT JOIN pattern_shares ps_self
+         ON ps_self.pattern_id = p.id AND ps_self.user_id = ?
+       LEFT JOIN user_pattern_states ups
+         ON ups.pattern_id = p.id AND ups.user_id = ?
+       WHERE p.owner_id = ? OR ps_self.user_id IS NOT NULL`,
+      [userId, userId, userId]
+    );
+
+    if (patternRows.length === 0) return [];
+
+    const patternIds = patternRows.map((r) => String(r.id));
+    const placeholders = patternIds.map(() => '?').join(', ');
+    const [shareRows] = await db.execute<RowDataPacket[]>(
+      `SELECT ps.pattern_id, ps.user_id, u.username
+       FROM pattern_shares ps
+       INNER JOIN users u ON u.id = ps.user_id
+       WHERE ps.pattern_id IN (${placeholders})`,
+      patternIds
+    );
+
+    const shareIdsByPattern = new Map<string, string[]>();
+    const shareNamesByPattern = new Map<string, string[]>();
+    for (const sr of shareRows) {
+      const pid = String(sr.pattern_id);
+      const ids = shareIdsByPattern.get(pid) ?? [];
+      ids.push(String(sr.user_id));
+      shareIdsByPattern.set(pid, ids);
+
+      const names = shareNamesByPattern.get(pid) ?? [];
+      names.push(String(sr.username));
+      shareNamesByPattern.set(pid, names);
+    }
+
+    return patternRows.map((row) => {
+      const pid = String(row.id);
+      const hasState = row.state_updated_at !== null && row.state_updated_at !== undefined;
+      const state: UserPatternStateRecord | null = hasState
+        ? {
+            userId,
+            patternId: pid,
+            currentPage: Number(row.current_page ?? 1),
+            cursor: parseJsonCol<CursorState>(row.cursor_json, {} as CursorState),
+            counters: parseJsonCol<CounterState>(row.counters_json, {} as CounterState),
+            notes: parseJsonCol<PatternNote[]>(row.notes_json, []),
+            updatedAt: Number(row.state_updated_at),
+          }
+        : null;
+
+      return {
+        pattern: {
+          id: pid,
+          ownerId: String(row.owner_id),
+          name: String(row.name),
+          sourceType: row.source_type === 'pdf' ? 'pdf' : 'image',
+          mimeType: String(row.mime_type),
+          pageCount: Number(row.page_count ?? 1),
+          sharedWithUserIds: shareIdsByPattern.get(pid) ?? [],
+          isSample: Boolean(row.is_sample),
+          createdAt: Number(row.created_at),
+          updatedAt: Number(row.updated_at),
+        },
+        ownerUsername: String(row.owner_username),
+        sharedWithUsernames: shareNamesByPattern.get(pid) ?? [],
+        state,
+      };
+    });
+  } catch (err) {
+    wrapDbError(err, 'listAccessiblePatternsForUser');
+  }
+}
+
+export async function getAccessiblePatternForUser(
+  patternId: string,
+  userId: string
+): Promise<{
+  pattern: PatternMetadataRecord;
+  state: UserPatternStateRecord | null;
+} | null> {
+  try {
+    const db = await getPool();
+    const [rows] = await db.execute<RowDataPacket[]>(
+      `SELECT
+        p.id,
+        p.owner_id,
+        p.name,
+        p.source_type,
+        p.mime_type,
+        p.page_count,
+        p.is_sample,
+        p.created_at,
+        p.updated_at,
+        ups.current_page,
+        ups.cursor_json,
+        ups.counters_json,
+        ups.notes_json,
+        ups.updated_at AS state_updated_at
+       FROM patterns p
+       LEFT JOIN pattern_shares ps
+         ON ps.pattern_id = p.id AND ps.user_id = ?
+       LEFT JOIN user_pattern_states ups
+         ON ups.pattern_id = p.id AND ups.user_id = ?
+       WHERE p.id = ? AND (p.owner_id = ? OR ps.user_id IS NOT NULL)
+       LIMIT 1`,
+      [userId, userId, patternId, userId]
+    );
+    if (rows.length === 0) return null;
+    const row = rows[0];
+
+    const [shareRows] = await db.execute<RowDataPacket[]>(
+      `SELECT user_id FROM pattern_shares WHERE pattern_id = ?`,
+      [patternId]
+    );
+
+    const hasState = row.state_updated_at !== null && row.state_updated_at !== undefined;
+    return {
+      pattern: {
+        id: String(row.id),
+        ownerId: String(row.owner_id),
+        name: String(row.name),
+        sourceType: row.source_type === 'pdf' ? 'pdf' : 'image',
+        mimeType: String(row.mime_type),
+        pageCount: Number(row.page_count ?? 1),
+        sharedWithUserIds: shareRows.map((r) => String(r.user_id)),
+        isSample: Boolean(row.is_sample),
+        createdAt: Number(row.created_at),
+        updatedAt: Number(row.updated_at),
+      },
+      state: hasState
+        ? {
+            userId,
+            patternId,
+            currentPage: Number(row.current_page ?? 1),
+            cursor: parseJsonCol<CursorState>(row.cursor_json, {} as CursorState),
+            counters: parseJsonCol<CounterState>(row.counters_json, {} as CounterState),
+            notes: parseJsonCol<PatternNote[]>(row.notes_json, []),
+            updatedAt: Number(row.state_updated_at),
+          }
+        : null,
+    };
+  } catch (err) {
+    wrapDbError(err, 'getAccessiblePatternForUser');
+  }
+}
+
+export async function getPatternMetaById(patternId: string): Promise<PatternMetadataRecord | null> {
+  try {
+    const db = await getPool();
+    const [rows] = await db.execute<RowDataPacket[]>(
+      `SELECT * FROM patterns WHERE id = ? LIMIT 1`,
+      [patternId]
+    );
+    if (rows.length === 0) return null;
+    const row = rows[0];
+    const [shareRows] = await db.execute<RowDataPacket[]>(
+      `SELECT user_id FROM pattern_shares WHERE pattern_id = ?`,
+      [patternId]
+    );
+    return {
+      id: String(row.id),
+      ownerId: String(row.owner_id),
+      name: String(row.name),
+      sourceType: row.source_type === 'pdf' ? 'pdf' : 'image',
+      mimeType: String(row.mime_type),
+      pageCount: Number(row.page_count ?? 1),
+      sharedWithUserIds: shareRows.map((r) => String(r.user_id)),
+      isSample: Boolean(row.is_sample),
+      createdAt: Number(row.created_at),
+      updatedAt: Number(row.updated_at),
+    };
+  } catch (err) {
+    wrapDbError(err, 'getPatternMetaById');
+  }
+}
+
+export async function createPatternWithState(
+  meta: PatternMetadataRecord,
+  fileBuf: Buffer,
+  initialState: UserPatternStateRecord
+): Promise<void> {
+  try {
+    const db = await getPool();
+    const conn: PoolConnection = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      await conn.execute(
+        `INSERT INTO patterns (
+          id, owner_id, name, source_type, mime_type, page_count, is_sample, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          meta.id,
+          meta.ownerId,
+          meta.name,
+          meta.sourceType,
+          meta.mimeType,
+          meta.pageCount,
+          meta.isSample ? 1 : 0,
+          meta.createdAt,
+          meta.updatedAt,
+        ]
+      );
+      await conn.execute(
+        `INSERT INTO pattern_files (pattern_id, file_data) VALUES (?, ?)`,
+        [meta.id, fileBuf]
+      );
+      await conn.execute(
+        `INSERT INTO user_pattern_states (
+          user_id, pattern_id, current_page, cursor_json, counters_json, notes_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [
+          initialState.userId,
+          initialState.patternId,
+          initialState.currentPage,
+          JSON.stringify(initialState.cursor),
+          JSON.stringify(initialState.counters),
+          JSON.stringify(initialState.notes),
+          initialState.updatedAt,
+        ]
+      );
+      await conn.execute(
+        `UPDATE users SET last_active_pattern_id = ? WHERE id = ?`,
+        [meta.id, meta.ownerId]
+      );
+      await conn.commit();
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+  } catch (err) {
+    wrapDbError(err, 'createPatternWithState');
+  }
+}
+
+export async function readPatternBinary(patternId: string): Promise<Buffer | null> {
+  try {
+    const db = await getPool();
+    const [rows] = await db.execute<RowDataPacket[]>(
+      `SELECT file_data FROM pattern_files WHERE pattern_id = ? LIMIT 1`,
+      [patternId]
+    );
+    if (rows.length === 0 || !rows[0].file_data) return null;
+    const raw = rows[0].file_data;
+    return Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+  } catch (err) {
+    wrapDbError(err, 'readPatternBinary');
+  }
+}
+
+export async function saveUserPatternState(
+  userId: string,
+  patternId: string,
+  state: UserPatternStateRecord,
+  ownerPageCount?: number
+): Promise<void> {
+  try {
+    const db = await getPool();
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      await conn.execute(
+        `INSERT INTO user_pattern_states (
+          user_id, pattern_id, current_page, cursor_json, counters_json, notes_json, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON DUPLICATE KEY UPDATE
+          current_page = VALUES(current_page),
+          cursor_json = VALUES(cursor_json),
+          counters_json = VALUES(counters_json),
+          notes_json = VALUES(notes_json),
+          updated_at = VALUES(updated_at)`,
+        [
+          userId,
+          patternId,
+          state.currentPage,
+          JSON.stringify(state.cursor),
+          JSON.stringify(state.counters),
+          JSON.stringify(state.notes),
+          state.updatedAt,
+        ]
+      );
+      if (typeof ownerPageCount === 'number') {
+        await conn.execute(
+          `UPDATE patterns SET page_count = ? WHERE id = ? AND owner_id = ? AND page_count <> ?`,
+          [ownerPageCount, patternId, userId, ownerPageCount]
+        );
+      }
+      await conn.execute(`UPDATE users SET last_active_pattern_id = ? WHERE id = ?`, [
+        patternId,
+        userId,
+      ]);
+      await conn.commit();
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+  } catch (err) {
+    wrapDbError(err, 'saveUserPatternState');
+  }
+}
+
+export async function updatePatternMetadata(
+  patternId: string,
+  nextName: string,
+  nextSharedUserIds: string[] | null,
+  updatedAt: number
+): Promise<string[]> {
+  try {
+    const db = await getPool();
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      await conn.execute(
+        `UPDATE patterns SET name = ?, updated_at = ? WHERE id = ?`,
+        [nextName, updatedAt, patternId]
+      );
+      if (nextSharedUserIds !== null) {
+        await conn.execute(`DELETE FROM pattern_shares WHERE pattern_id = ?`, [patternId]);
+        for (const uid of nextSharedUserIds) {
+          await conn.execute(
+            `INSERT INTO pattern_shares (pattern_id, user_id) VALUES (?, ?)`,
+            [patternId, uid]
+          );
+        }
+      }
+      const [shareRows] = await conn.execute<RowDataPacket[]>(
+        `SELECT u.username
+         FROM pattern_shares ps
+         INNER JOIN users u ON u.id = ps.user_id
+         WHERE ps.pattern_id = ?
+         ORDER BY u.username ASC`,
+        [patternId]
+      );
+      await conn.commit();
+      return shareRows.map((r) => String(r.username));
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+  } catch (err) {
+    wrapDbError(err, 'updatePatternMetadata');
+  }
+}
+
+export async function deleteOrLeavePattern(
+  patternId: string,
+  userId: string,
+  isOwner: boolean
+): Promise<void> {
+  try {
+    const db = await getPool();
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      if (isOwner) {
+        await conn.execute(
+          `UPDATE users SET last_active_pattern_id = NULL WHERE last_active_pattern_id = ?`,
+          [patternId]
+        );
+        // ON DELETE CASCADE cleans up pattern_files, pattern_shares, and user_pattern_states
+        await conn.execute(`DELETE FROM patterns WHERE id = ?`, [patternId]);
+      } else {
+        await conn.execute(
+          `DELETE FROM pattern_shares WHERE pattern_id = ? AND user_id = ?`,
+          [patternId, userId]
+        );
+        await conn.execute(
+          `DELETE FROM user_pattern_states WHERE pattern_id = ? AND user_id = ?`,
+          [patternId, userId]
+        );
+        await conn.execute(
+          `UPDATE users SET last_active_pattern_id = NULL WHERE id = ? AND last_active_pattern_id = ?`,
+          [userId, patternId]
+        );
+      }
+      await conn.commit();
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+  } catch (err) {
+    wrapDbError(err, 'deleteOrLeavePattern');
+  }
 }

@@ -1,0 +1,66 @@
+CREATE DATABASE IF NOT EXISTS `rowline`
+  CHARACTER SET utf8mb4
+  COLLATE utf8mb4_unicode_ci;
+
+USE `rowline`;
+
+CREATE TABLE IF NOT EXISTS `users` (
+  `id` VARCHAR(64) NOT NULL PRIMARY KEY,
+  `username` VARCHAR(64) NOT NULL UNIQUE,
+  `display_name` VARCHAR(128) NOT NULL,
+  `role` ENUM('admin', 'user') NOT NULL DEFAULT 'user',
+  `password_hash` VARCHAR(255) NOT NULL,
+  `token_version` INT NOT NULL DEFAULT 0,
+  `reset_token_hash` VARCHAR(128) NULL,
+  `reset_token_expires_at` BIGINT NULL,
+  `last_active_pattern_id` VARCHAR(80) NULL,
+  `created_at` BIGINT NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `patterns` (
+  `id` VARCHAR(80) NOT NULL PRIMARY KEY,
+  `owner_id` VARCHAR(64) NOT NULL,
+  `name` VARCHAR(255) NOT NULL,
+  `source_type` ENUM('pdf', 'image') NOT NULL,
+  `mime_type` VARCHAR(128) NOT NULL,
+  `page_count` INT NOT NULL DEFAULT 1,
+  `is_sample` TINYINT(1) NOT NULL DEFAULT 0,
+  `created_at` BIGINT NOT NULL,
+  `updated_at` BIGINT NOT NULL,
+  INDEX `idx_patterns_owner` (`owner_id`),
+  CONSTRAINT `fk_patterns_owner`
+    FOREIGN KEY (`owner_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `pattern_files` (
+  `pattern_id` VARCHAR(80) NOT NULL PRIMARY KEY,
+  `file_data` LONGBLOB NOT NULL,
+  CONSTRAINT `fk_pattern_files_pattern`
+    FOREIGN KEY (`pattern_id`) REFERENCES `patterns` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `pattern_shares` (
+  `pattern_id` VARCHAR(80) NOT NULL,
+  `user_id` VARCHAR(64) NOT NULL,
+  PRIMARY KEY (`pattern_id`, `user_id`),
+  INDEX `idx_pattern_shares_user` (`user_id`),
+  CONSTRAINT `fk_pattern_shares_pattern`
+    FOREIGN KEY (`pattern_id`) REFERENCES `patterns` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_pattern_shares_user`
+    FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `user_pattern_states` (
+  `user_id` VARCHAR(64) NOT NULL,
+  `pattern_id` VARCHAR(80) NOT NULL,
+  `current_page` INT NOT NULL DEFAULT 1,
+  `cursor_json` JSON NOT NULL,
+  `counters_json` JSON NOT NULL,
+  `notes_json` JSON NOT NULL,
+  `updated_at` BIGINT NOT NULL,
+  PRIMARY KEY (`user_id`, `pattern_id`),
+  CONSTRAINT `fk_ups_user`
+    FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_ups_pattern`
+    FOREIGN KEY (`pattern_id`) REFERENCES `patterns` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
