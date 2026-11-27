@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ArrowLeft, ArrowRight, KeyRound, Lock, User } from 'lucide-react';
 import { AuthUser } from '../types/pattern';
 import { loginAccount, registerAccount, resetPasswordWithCode } from '../utils/api';
+import { getFormattedBuildInfo } from '../utils/buildInfo';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface AuthScreenProps {
@@ -9,6 +10,7 @@ interface AuthScreenProps {
 }
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
+  const buildInfo = getFormattedBuildInfo();
   const [mode, setMode] = useState<'login' | 'register' | 'reset'>('login');
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -72,13 +74,25 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
   return (
     <div className="min-h-dvh flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       <header className="h-14 px-4 sm:px-8 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-4">
-        <span className="text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0">
-          Rowline
-        </span>
-        <div className="flex items-center gap-3 shrink-0">
-          <span className="text-xs font-mono-tabular text-slate-400 dark:text-slate-500">
-            b{__APP_BUILD__}
+        <div className="flex items-baseline gap-2 min-w-0">
+          <span className="text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0">
+            Rowline
           </span>
+          <span
+            title={
+              buildInfo.isoTime
+                ? `Build ${buildInfo.buildNumber} · ${buildInfo.isoTime}`
+                : `Build ${buildInfo.buildNumber}`
+            }
+            className="text-[11px] font-mono-tabular text-slate-400 dark:text-slate-500 whitespace-nowrap shrink-0"
+          >
+            {buildInfo.buildLabel}
+            {buildInfo.formattedTime && (
+              <span className="hidden sm:inline"> · {buildInfo.formattedTime}</span>
+            )}
+          </span>
+        </div>
+        <div className="flex items-center gap-3 shrink-0">
           <PWAInstallButton />
         </div>
       </header>

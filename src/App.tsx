@@ -3,6 +3,7 @@ import {
   BookOpen,
   FileDown,
   FolderOpen,
+  Grid,
   MessageSquareText,
   Minus,
   Moon,
@@ -19,6 +20,7 @@ import { AdminDashboard } from './components/AdminDashboard';
 import { AuthScreen } from './components/AuthScreen';
 import { CounterPanel } from './components/CounterPanel';
 import { ExportPdfModal } from './components/ExportPdfModal';
+import { GridPatternBuilderModal } from './components/GridPatternBuilderModal';
 import { NotesPanel } from './components/NotesPanel';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PatternCanvas } from './components/PatternCanvas';
@@ -46,6 +48,8 @@ import {
   updatePatternMetaOnServer,
   uploadPatternToServer,
 } from './utils/api';
+import { getFormattedBuildInfo } from './utils/buildInfo';
+import { RenderedGridPng } from './utils/gridRenderer';
 import { exportAnnotatedPdf } from './utils/pdfExport';
 import { generateSampleChartBuffer } from './utils/samplePattern';
 import {
@@ -130,6 +134,7 @@ export default function App() {
   const [rightRailMode, setRightRailMode] = useState<RightRailMode>('split');
   const [mobileSheet, setMobileSheet] = useState<MobileSheet>('none');
   const [isLibraryOpen, setIsLibraryOpen] = useState(false);
+  const [isGridBuilderOpen, setIsGridBuilderOpen] = useState(false);
   const [isTutorialOpen, setIsTutorialOpen] = useState(false);
   const [isAccountOpen, setIsAccountOpen] = useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
@@ -137,6 +142,7 @@ export default function App() {
   const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState(false);
   const [toast, setToast] = useState<{ message: string; tone: 'info' | 'error' } | null>(null);
+  const buildInfo = getFormattedBuildInfo();
 
   const quickUploadRef = useRef<HTMLInputElement>(null);
   const activeProjectIdRef = useRef<string>('');
@@ -462,6 +468,65 @@ export default function App() {
     setIsCalibratingBox(false);
     markSynced();
     showToast(`Saved "${newProject.name}" to your library.`);
+  };
+
+  const handleSaveGridPattern = async (
+    rendered: RenderedGridPng,
+    title: string,
+    rows: number,
+    cols: number
+  ) => {
+    const user = currentUserRef.current;
+    if (!user) {
+      throw new Error('You must be signed in to save patterns.');
+    }
+
+    const cleanName = title.trim() || 'Custom Grid Pattern';
+    const initialCursor: CursorState = {
+      ...DEFAULT_CURSOR_STATE,
+      xPercent: rendered.startXPercent,
+      yPercent: rendered.startYPercent,
+      stepXPercent: rendered.stepXPercent,
+      stepYPercent: rendered.stepYPercent,
+      bandHeightPercent: rendered.stepYPercent,
+      bandWidthPercent: rendered.stepXPercent,
+      rowDirection: 'bottom-up',
+      showHorizontal: true,
+      showVertical: true,
+    };
+    const initialCounters: CounterState = {
+      ...DEFAULT_COUNTER_STATE,
+      rowCount: 1,
+      targetRows: rows,
+      stitchCount: 1,
+      targetStitches: cols,
+    };
+
+    const serverMeta = await uploadPatternToServer({
+      name: cleanName,
+      sourceType: 'image',
+      mimeType: 'image/png',
+      pageCount: 1,
+      fileData: rendered.buffer,
+      currentPage: 1,
+      cursor: initialCursor,
+      counters: initialCounters,
+      notes: [],
+    });
+
+    const newProject: PatternProject = {
+      ...mergeSummaryWithCache(serverMeta, undefined),
+      fileData: rendered.buffer,
+    };
+
+    await cacheProjectForUser(user.id, newProject);
+    setProjects((prev) => [newProject, ...prev]);
+    setActiveProjectId(newProject.id);
+    setStoredActiveProjectId(user.id, newProject.id);
+    setActiveNoteId(null);
+    setIsCalibratingBox(false);
+    markSynced();
+    showToast(`Created "${newProject.name}" (${rows}×${cols} grid).`);
   };
 
   const handleDeleteProject = async (id: string) => {
@@ -811,14 +876,29 @@ export default function App() {
 
       {/* Top Navigation Bar — 3-Zone Contract */}
       <header className="h-12 sm:h-14 px-2.5 sm:px-6 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-2 sm:gap-6 shrink-0">
-        {/* Zone 1: Single-line brand wordmark */}
-        <a
-          href="/"
-          onClick={(e) => e.preventDefault()}
-          className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0"
-        >
-          Rowline
-        </a>
+        {/* Zone 1: Single-line brand wordmark + build metadata */}
+        <div className="flex items-baseline gap-2 min-w-0 shrink-0">
+          <a
+            href="/"
+            onClick={(e) => e.preventDefault()}
+            className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0"
+          >
+            Rowline
+          </a>
+          <span
+            title={
+              buildInfo.isoTime
+                ? `Build ${buildInfo.buildNumber} · ${buildInfo.isoTime}`
+                : `Build ${buildInfo.buildNumber}`
+            }
+            className="text-[11px] font-mono-tabular text-slate-400 dark:text-slate-500 whitespace-nowrap shrink-0"
+          >
+            {buildInfo.buildLabel}
+            {buildInfo.formattedTime && (
+              <span className="hidden md:inline"> · {buildInfo.formattedTime}</span>
+            )}
+          </span>
+        </div>
 
         {/* Zone 2: Clean single-line workspace links */}
         <nav aria-label="Workspace actions" className="flex items-center gap-2 sm:gap-5 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 min-w-0">
@@ -839,6 +919,16 @@ export default function App() {
           >
             <Upload className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Import File</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsGridBuilderOpen(true)}
+            title="Create a new grid pattern from knitting images or stitch symbols"
+            className="hidden sm:inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Grid className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Create Grid</span>
           </button>
 
           <button
@@ -1214,12 +1304,24 @@ export default function App() {
         onClose={() => setIsLibraryOpen(false)}
         onSelectProject={handleSelectProject}
         onUploadFile={handleUploadFile}
+        onOpenGridBuilder={() => {
+          setIsLibraryOpen(false);
+          setIsGridBuilderOpen(true);
+        }}
         onDeleteProject={handleDeleteProject}
         onRenameProject={handleRenameProject}
         onUpdateSharing={handleUpdateSharing}
         onOpenAccount={() => setIsAccountOpen(true)}
         onOpenAdmin={() => void navigateTo('/admin')}
         onLogout={handleLogout}
+      />
+
+      {/* Custom Grid Knitting Pattern Builder */}
+      <GridPatternBuilderModal
+        isOpen={isGridBuilderOpen}
+        onClose={() => setIsGridBuilderOpen(false)}
+        onSaveToWorkspace={handleSaveGridPattern}
+        onPdfExported={(fileName) => showToast(`Exported ${fileName}.`)}
       />
 
       {/* Interactive Tutorial / User Guide */}

@@ -39,6 +39,11 @@ const TUTORIAL_STEPS: TutorialStep[] = [
           'Use Import File in the top bar (or open Saved Patterns) to upload chart images or multi-page PDF patterns. Every pattern remembers its own counters, cursors, and margin notes.',
       },
       {
+        heading: 'Create Custom Grid Patterns',
+        detail:
+          'Click Create Grid in the top bar (or Create Grid Pattern in Saved Patterns) to set grid rows and columns, upload knitting images or choose stitch symbols, click or drag across cells to populate them, overwrite cells anytime, save to your workspace, or export directly as a PDF.',
+      },
+      {
         heading: 'Zoom, Navigate Pages & Lock Cursors',
         detail:
           'Use the canvas toolbar to zoom in or out, page through multi-page PDFs, and toggle the Lock button whenever you want to keep cursor lines safely in place while knitting.',

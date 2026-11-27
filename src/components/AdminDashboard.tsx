@@ -24,6 +24,7 @@ import {
   setAdminUserPassword,
   updateAdminUser,
 } from '../utils/api';
+import { getFormattedBuildInfo } from '../utils/buildInfo';
 import { ConfirmModal } from './ConfirmModal';
 
 interface AdminDashboardProps {
@@ -49,6 +50,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onBackToStudio,
   onLogout,
 }) => {
+  const buildInfo = getFormattedBuildInfo();
   const [users, setUsers] = useState<AdminUserSummary[]>([]);
   const [stats, setStats] = useState({ totalUsers: 0, adminCount: 0, totalPatterns: 0 });
   const [isLoading, setIsLoading] = useState(true);
@@ -294,9 +296,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     <div className="min-h-dvh flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       {/* Top Bar — 3-Zone Contract */}
       <header className="h-14 px-4 sm:px-6 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-4 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex items-baseline gap-2 min-w-0">
           <span className="text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0">
             Rowline Admin
+          </span>
+          <span
+            title={
+              buildInfo.isoTime
+                ? `Build ${buildInfo.buildNumber} · ${buildInfo.isoTime}`
+                : `Build ${buildInfo.buildNumber}`
+            }
+            className="text-[11px] font-mono-tabular text-slate-400 dark:text-slate-500 whitespace-nowrap shrink-0"
+          >
+            {buildInfo.buildLabel}
+            {buildInfo.formattedTime && (
+              <span className="hidden md:inline"> · {buildInfo.formattedTime}</span>
+            )}
           </span>
         </div>
 

@@ -3,6 +3,7 @@ import {
   FileImage,
   FileText,
   FolderOpen,
+  Grid,
   KeyRound,
   LogOut,
   Plus,
@@ -14,6 +15,7 @@ import {
 } from 'lucide-react';
 import { AuthUser, PatternProject } from '../types/pattern';
 import { DirectoryUser, fetchUserDirectory } from '../utils/api';
+import { getFormattedBuildInfo } from '../utils/buildInfo';
 import { ConfirmModal } from './ConfirmModal';
 
 interface ProjectLibraryModalProps {
@@ -24,6 +26,7 @@ interface ProjectLibraryModalProps {
   onClose: () => void;
   onSelectProject: (id: string) => void;
   onUploadFile: (file: File) => Promise<void>;
+  onOpenGridBuilder: () => void;
   onDeleteProject: (id: string) => Promise<void>;
   onRenameProject: (id: string, newName: string) => Promise<void>;
   onUpdateSharing: (id: string, sharedWithUsernames: string[]) => Promise<void>;
@@ -40,6 +43,7 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
   onClose,
   onSelectProject,
   onUploadFile,
+  onOpenGridBuilder,
   onDeleteProject,
   onRenameProject,
   onUpdateSharing,
@@ -47,6 +51,7 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
   onOpenAdmin,
   onLogout,
 }) => {
+  const buildInfo = getFormattedBuildInfo();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [pendingDeleteProject, setPendingDeleteProject] = useState<PatternProject | null>(null);
   const [isDeletingProject, setIsDeletingProject] = useState(false);
@@ -165,15 +170,25 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
             onChange={handleFileChange}
             className="hidden"
           />
-          <button
-            type="button"
-            disabled={isUploading}
-            onClick={() => fileInputRef.current?.click()}
-            className="w-full min-h-[44px] px-3 inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F5C6E] hover:bg-[#0D4B59] text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
-          >
-            <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>{isUploading ? 'Uploading...' : 'Import PDF or Image Pattern'}</span>
-          </button>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={isUploading}
+              onClick={() => fileInputRef.current?.click()}
+              className="w-full min-h-[44px] px-3 inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F5C6E] hover:bg-[#0D4B59] text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>{isUploading ? 'Uploading...' : 'Import PDF / Image'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenGridBuilder}
+              className="w-full min-h-[44px] px-3 inline-flex items-center justify-center gap-2 rounded-xl border border-[#0F5C6E]/35 dark:border-sky-400/35 bg-white dark:bg-slate-800 text-[#0F5C6E] dark:text-sky-300 hover:bg-[#0F5C6E]/5 dark:hover:bg-sky-400/10 text-xs font-semibold transition-colors cursor-pointer"
+            >
+              <Grid className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Create Grid Pattern</span>
+            </button>
+          </div>
           {uploadError && <p className="text-xs text-red-600 dark:text-red-400">{uploadError}</p>}
         </div>
 
@@ -381,7 +396,10 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
         </div>
 
         <div className="px-5 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-3 text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400">
-          <span>Rowline · b{__APP_BUILD__}</span>
+          <span>
+            Rowline · {buildInfo.buildLabel}
+            {buildInfo.formattedTime ? ` · ${buildInfo.formattedTime}` : ''}
+          </span>
           <div className="flex items-center gap-3 font-sans">
             <button
               type="button"
