@@ -1,4 +1,4 @@
-export type PatternSourceType = 'pdf' | 'image' | 'composite';
+export type PatternSourceType = 'pdf' | 'image';
 export type RowDirection = 'bottom-up' | 'top-down';
 export type CursorColor = 'amber' | 'sky' | 'teal' | 'rose';
 export type ExtraCounterColor = 'teal' | 'amber' | 'sky' | 'rose' | 'violet' | 'emerald';
@@ -29,18 +29,6 @@ export interface ExtraCounterItem {
   color: ExtraCounterColor;
 }
 
-export interface CompositePanelLayout {
-  id: string;
-  patternId: string;
-  patternName: string;
-  sourceType: 'pdf' | 'image';
-  mimeType: string;
-  pageNumber: number;
-  x: number;
-  y: number;
-  width: number;
-}
-
 export interface CounterState {
   rowCount: number;
   targetRows: number | null;
@@ -50,7 +38,6 @@ export interface CounterState {
   repeatLabel: string;
   repeatTarget: number | null;
   extraCounters: ExtraCounterItem[];
-  panels?: CompositePanelLayout[];
 }
 
 export interface PatternNote {

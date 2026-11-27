@@ -5,7 +5,6 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
-  Columns2,
   Crosshair,
   Grid,
   GripHorizontal,
@@ -13,26 +12,19 @@ import {
   Lock,
   MapPin,
   MessageSquareText,
-  Move,
   MoveHorizontal,
   MoveVertical,
-  Plus,
-  Scaling,
-  Trash2,
   Unlock,
   ZoomIn,
   ZoomOut,
   X,
 } from 'lucide-react';
 import {
-  CompositePanelLayout,
   CursorColor,
   CursorState,
   PatternNote,
-  PatternProject,
   PatternSourceType,
 } from '../types/pattern';
-import { ConfirmModal } from './ConfirmModal';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -48,12 +40,8 @@ interface PatternCanvasProps {
   stitchCount: number;
   notes: PatternNote[];
   activeNoteId: string | null;
-  panels?: CompositePanelLayout[];
-  panelBinaries?: Record<string, ArrayBuffer>;
-  availableSinglePatterns?: PatternProject[];
   isCalibratingBox: boolean;
   onCalibratingBoxChange: (active: boolean) => void;
-  onUpdatePanels?: (panels: CompositePanelLayout[]) => void;
   onPageCountDetected: (count: number) => void;
   onPageChange: (page: number) => void;
   onCursorChange: (patch: Partial<CursorState>) => void;
@@ -112,150 +100,6 @@ interface BoxDraft {
   endY: number;
 }
 
-interface CompositePanelMediaProps {
-  panel: CompositePanelLayout;
-  fileData: ArrayBuffer | undefined;
-  zoom: number;
-  onMeasured: (panelId: string, aspectRatio: number, numPages: number) => void;
-}
-
-const CompositePanelMedia: React.FC<CompositePanelMediaProps> = ({
-  panel,
-  fileData,
-  zoom,
-  onMeasured,
-}) => {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const pdfDocRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null);
-  const renderTaskRef = useRef<pdfjsLib.RenderTask | null>(null);
-  const [imageUrl, setImageUrl] = useState<string | null>(null);
-  const [aspectRatio, setAspectRatio] = useState<number>(8.5 / 11);
-  const [pdfReady, setPdfReady] = useState(false);
-
-  useEffect(() => {
-    if (panel.sourceType !== 'image' || !fileData || fileData.byteLength === 0) {
-      setImageUrl(null);
-      return;
-    }
-    const blob = new Blob([fileData], { type: panel.mimeType || 'image/png' });
-    const url = URL.createObjectURL(blob);
-    setImageUrl(url);
-    return () => URL.revokeObjectURL(url);
-  }, [panel.sourceType, panel.mimeType, fileData]);
-
-  useEffect(() => {
-    if (panel.sourceType !== 'pdf' || !fileData || fileData.byteLength === 0) {
-      if (pdfDocRef.current) {
-        pdfDocRef.current.cleanup().catch(() => {});
-        pdfDocRef.current = null;
-      }
-      setPdfReady(false);
-      return;
-    }
-
-    let cancelled = false;
-    setPdfReady(false);
-    const task = pdfjsLib.getDocument({ data: fileData.slice(0) });
-    task.promise
-      .then((doc) => {
-        if (cancelled) {
-          doc.cleanup().catch(() => {});
-          return;
-        }
-        pdfDocRef.current = doc;
-        setPdfReady(true);
-      })
-      .catch(() => {});
-
-    return () => {
-      cancelled = true;
-      task.destroy().catch(() => {});
-    };
-  }, [panel.sourceType, panel.patternId, fileData]);
-
-  useEffect(() => {
-    if (panel.sourceType !== 'pdf' || !pdfReady || !pdfDocRef.current || !canvasRef.current) return;
-    let cancelled = false;
-    const doc = pdfDocRef.current;
-    const pageNum = Math.max(1, Math.min(doc.numPages, panel.pageNumber || 1));
-
-    (async () => {
-      try {
-        if (renderTaskRef.current) {
-          renderTaskRef.current.cancel();
-          renderTaskRef.current = null;
-        }
-        const page = await doc.getPage(pageNum);
-        if (cancelled) return;
-        const base = page.getViewport({ scale: 1 });
-        const ar = base.width / base.height;
-        setAspectRatio(ar);
-        onMeasured(panel.id, ar, doc.numPages);
-
-        const targetW = Math.max(80, panel.width * zoom);
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        const viewport = page.getViewport({ scale: (targetW / base.width) * dpr });
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-        canvas.width = Math.floor(viewport.width);
-        canvas.height = Math.floor(viewport.height);
-        canvas.style.width = `${Math.floor(targetW)}px`;
-        canvas.style.height = `${Math.floor(targetW / ar)}px`;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        const rt = page.render({ canvasContext: ctx, viewport, canvas });
-        renderTaskRef.current = rt;
-        await rt.promise;
-      } catch {
-        // ignore cancelled render
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [panel.sourceType, panel.id, panel.pageNumber, panel.width, zoom, pdfReady, onMeasured]);
-
-  if (!fileData || fileData.byteLength === 0) {
-    return (
-      <div className="w-full h-48 bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-xs text-slate-500">
-        Loading {panel.patternName}...
-      </div>
-    );
-  }
-
-  if (panel.sourceType === 'pdf') {
-    return (
-      <div
-        style={{
-          width: `${Math.floor(panel.width * zoom)}px`,
-          minHeight: `${Math.floor((panel.width * zoom) / aspectRatio)}px`,
-        }}
-        className="relative bg-white"
-      >
-        <canvas ref={canvasRef} className="block w-full h-auto pointer-events-none" />
-      </div>
-    );
-  }
-
-  if (!imageUrl) return null;
-  return (
-    <img
-      src={imageUrl}
-      alt={panel.patternName}
-      referrerPolicy="no-referrer"
-      draggable={false}
-      onLoad={(e) => {
-        const img = e.currentTarget;
-        if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-          onMeasured(panel.id, img.naturalWidth / img.naturalHeight, 1);
-        }
-      }}
-      className="block w-full h-auto pointer-events-none bg-white"
-    />
-  );
-};
-
 export const PatternCanvas: React.FC<PatternCanvasProps> = ({
   projectId,
   sourceType,
@@ -268,12 +112,8 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
   stitchCount,
   notes,
   activeNoteId,
-  panels = [],
-  panelBinaries = {},
-  availableSinglePatterns = [],
   isCalibratingBox,
   onCalibratingBoxChange,
-  onUpdatePanels,
   onPageCountDetected,
   onPageChange,
   onCursorChange,
@@ -303,21 +143,6 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
   const [calibCols, setCalibCols] = useState<number>(10);
   const [syncBandToCalib, setSyncBandToCalib] = useState(true);
 
-  // Composite Multi-Pattern Alignment State
-  const [isAligningPanels, setIsAligningPanels] = useState(false);
-  const [showAddPanelMenu, setShowAddPanelMenu] = useState(false);
-  const [panelMetrics, setPanelMetrics] = useState<Record<string, { aspectRatio: number; numPages: number }>>({});
-  const [pendingRemovePanel, setPendingRemovePanel] = useState<CompositePanelLayout | null>(null);
-  const panelInteractionRef = useRef<{
-    mode: 'move' | 'resize';
-    panelId: string;
-    startClientX: number;
-    startClientY: number;
-    origX: number;
-    origY: number;
-    origWidth: number;
-  } | null>(null);
-
   // Clear temporary box draft whenever calibration mode closes or project switches
   useEffect(() => {
     if (!isCalibratingBox) {
@@ -325,25 +150,6 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
       setIsDrawingBox(false);
     }
   }, [isCalibratingBox, projectId]);
-
-  useEffect(() => {
-    setIsAligningPanels(false);
-    setShowAddPanelMenu(false);
-  }, [projectId]);
-
-  const handlePanelMeasured = useCallback((panelId: string, aspectRatio: number, numPages: number) => {
-    setPanelMetrics((prev) => {
-      const existing = prev[panelId];
-      if (
-        existing &&
-        Math.abs(existing.aspectRatio - aspectRatio) < 0.002 &&
-        existing.numPages === numPages
-      ) {
-        return prev;
-      }
-      return { ...prev, [panelId]: { aspectRatio, numPages } };
-    });
-  }, []);
 
   // Measure available width so PDF/image fits cleanly on narrow desktop and wide desktop
   useEffect(() => {
@@ -508,12 +314,12 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
   };
 
   const handleStageClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (cursor.locked || !tapToPlace || isCalibratingBox || isAligningPanels) return;
+    if (cursor.locked || !tapToPlace || isCalibratingBox) return;
     updateCursorFromClientPoint(e.clientX, e.clientY, 'xy');
   };
 
   const handleStageDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (cursor.locked || isCalibratingBox || isAligningPanels) return;
+    if (cursor.locked || isCalibratingBox) return;
     updateCursorFromClientPoint(e.clientX, e.clientY, 'xy');
   };
 
@@ -595,117 +401,12 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
     onCalibratingBoxChange(false);
   };
 
-  // Composite Multi-Pattern Drag & Resize Handlers
-  const handlePanelPointerDown =
-    (panel: CompositePanelLayout, mode: 'move' | 'resize') =>
-    (e: React.PointerEvent<HTMLElement>) => {
-      if (!isAligningPanels || !onUpdatePanels) return;
-      e.stopPropagation();
-      e.currentTarget.setPointerCapture(e.pointerId);
-      panelInteractionRef.current = {
-        mode,
-        panelId: panel.id,
-        startClientX: e.clientX,
-        startClientY: e.clientY,
-        origX: panel.x,
-        origY: panel.y,
-        origWidth: panel.width,
-      };
-    };
-
-  const handlePanelPointerMove = (e: React.PointerEvent<HTMLElement>) => {
-    const active = panelInteractionRef.current;
-    if (!active || !onUpdatePanels) return;
-    e.stopPropagation();
-    const dx = (e.clientX - active.startClientX) / zoom;
-    const dy = (e.clientY - active.startClientY) / zoom;
-
-    const nextPanels = panels.map((p) => {
-      if (p.id !== active.panelId) return p;
-      if (active.mode === 'move') {
-        return {
-          ...p,
-          x: Math.max(0, Math.round(active.origX + dx)),
-          y: Math.max(0, Math.round(active.origY + dy)),
-        };
-      }
-      return {
-        ...p,
-        width: Math.max(120, Math.min(2400, Math.round(active.origWidth + dx))),
-      };
-    });
-    onUpdatePanels(nextPanels);
-  };
-
-  const handlePanelPointerUp = (e: React.PointerEvent<HTMLElement>) => {
-    if (!panelInteractionRef.current) return;
-    e.stopPropagation();
-    try {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    } catch {
-      // ignore
-    }
-    panelInteractionRef.current = null;
-  };
-
-  const handleAddCompositePanel = (sourceProj: PatternProject) => {
-    if (!onUpdatePanels) return;
-    const rightMostEdge = panels.reduce((max, p) => Math.max(max, p.x + p.width), 24);
-    const nextPanel: CompositePanelLayout = {
-      id:
-        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-          ? crypto.randomUUID()
-          : `panel-${Date.now()}`,
-      patternId: sourceProj.id,
-      patternName: sourceProj.name,
-      sourceType: sourceProj.sourceType === 'pdf' ? 'pdf' : 'image',
-      mimeType: sourceProj.mimeType,
-      pageNumber: sourceProj.currentPage || 1,
-      x: panels.length === 0 ? 24 : rightMostEdge + 16,
-      y: panels[0]?.y ?? 24,
-      width: panels[0]?.width ?? 420,
-    };
-    onUpdatePanels([...panels, nextPanel]);
-    setShowAddPanelMenu(false);
-  };
-
-  const handleAutoAlignSideBySide = () => {
-    if (!onUpdatePanels || panels.length === 0) return;
-    let cursorX = 24;
-    const baseY = 24;
-    const next = panels.map((p) => {
-      const updated = { ...p, x: cursorX, y: baseY };
-      cursorX += p.width + 12;
-      return updated;
-    });
-    onUpdatePanels(next);
-  };
-
   const palette = CURSOR_PALETTE[cursor.color] || CURSOR_PALETTE.amber;
   const pageNotes = notes
     .filter((n) => n.pageNumber === currentPage)
     .sort((a, b) => a.yPercent - b.yPercent);
 
-  const boardLogicalWidth = useMemo(() => {
-    if (sourceType !== 'composite') return Math.min(1100, containerWidth);
-    const maxRight = panels.reduce((acc, p) => Math.max(acc, p.x + p.width + 48), 960);
-    return Math.max(960, maxRight);
-  }, [sourceType, containerWidth, panels]);
-
-  const boardLogicalHeight = useMemo(() => {
-    if (sourceType !== 'composite') return 0;
-    const maxBottom = panels.reduce((acc, p) => {
-      const ar = panelMetrics[p.id]?.aspectRatio || 0.8;
-      const estimatedH = p.width / ar;
-      return Math.max(acc, p.y + estimatedH + 64);
-    }, 640);
-    return Math.max(640, maxBottom);
-  }, [sourceType, panels, panelMetrics]);
-
-  const displayWidth =
-    sourceType === 'composite'
-      ? boardLogicalWidth * zoom
-      : Math.min(1100, containerWidth) * zoom;
+  const displayWidth = Math.min(1100, containerWidth) * zoom;
 
   const bandWidthPercent = Math.max(0.4, cursor.bandWidthPercent ?? 2.4);
 
@@ -768,66 +469,6 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
             </div>
           )}
 
-          {sourceType === 'composite' && (
-            <div className="relative flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setIsAligningPanels((v) => !v)}
-                aria-pressed={isAligningPanels}
-                className={`inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
-                  isAligningPanels
-                    ? 'border-[#0F5C6E] bg-[#0F5C6E] text-white'
-                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:border-[#0F5C6E]'
-                }`}
-                title="Move & resize charts side-by-side to align rows across patterns"
-              >
-                <Move className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{isAligningPanels ? 'Done Aligning' : 'Align Panels'}</span>
-              </button>
-
-              {isAligningPanels && (
-                <>
-                  <button
-                    type="button"
-                    onClick={handleAutoAlignSideBySide}
-                    className="inline-flex items-center gap-1 min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer whitespace-nowrap"
-                    title="Line panels up horizontally side by side"
-                  >
-                    <Columns2 className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span className="hidden sm:inline">Line Up</span>
-                  </button>
-
-                  {availableSinglePatterns.length > 0 && (
-                    <div className="relative">
-                      <button
-                        type="button"
-                        onClick={() => setShowAddPanelMenu((v) => !v)}
-                        className="inline-flex items-center gap-1 min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:border-[#0F5C6E] cursor-pointer whitespace-nowrap"
-                      >
-                        <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Add Chart</span>
-                      </button>
-
-                      {showAddPanelMenu && (
-                        <div className="absolute left-0 top-full mt-1 w-60 max-h-60 overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg z-50 divide-y divide-slate-100 dark:divide-slate-800">
-                          {availableSinglePatterns.map((sp) => (
-                            <button
-                              key={sp.id}
-                              type="button"
-                              onClick={() => handleAddCompositePanel(sp)}
-                              className="w-full px-3 py-2 text-left text-xs text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 truncate cursor-pointer"
-                            >
-                              + {sp.name}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-          )}
         </div>
 
         {/* Right: Cursor Visibility, Grid Calibration, Tap-to-Place & Lock */}
@@ -1046,143 +687,12 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
             ref={stageRef}
             onClick={handleStageClick}
             onDoubleClick={handleStageDoubleClick}
-            style={{
-              width: `${Math.floor(displayWidth)}px`,
-              ...(sourceType === 'composite'
-                ? { height: `${Math.floor(boardLogicalHeight * zoom)}px` }
-                : {}),
-            }}
+            style={{ width: `${Math.floor(displayWidth)}px` }}
             className={`relative shrink-0 bg-white shadow-sm border border-slate-200 dark:border-slate-700 select-none ${
               tapToPlace && !cursor.locked && !isCalibratingBox ? 'cursor-crosshair' : ''
             }`}
           >
-            {sourceType === 'composite' ? (
-              <div
-                className="relative w-full h-full overflow-hidden"
-                style={{
-                  backgroundImage: isAligningPanels
-                    ? 'radial-gradient(rgba(15, 92, 110, 0.16) 1px, transparent 1px)'
-                    : undefined,
-                  backgroundSize: `${Math.max(12, Math.round(20 * zoom))}px ${Math.max(
-                    12,
-                    Math.round(20 * zoom)
-                  )}px`,
-                }}
-              >
-                {panels.map((panel, idx) => {
-                  const numPages = panelMetrics[panel.id]?.numPages || 1;
-                  return (
-                    <div
-                      key={panel.id}
-                      style={{
-                        left: `${panel.x * zoom}px`,
-                        top: `${panel.y * zoom}px`,
-                        width: `${panel.width * zoom}px`,
-                      }}
-                      className={`absolute ${
-                        isAligningPanels
-                          ? 'ring-2 ring-[#0F5C6E]/70 shadow-md z-25 cursor-grab active:cursor-grabbing'
-                          : ''
-                      }`}
-                      onPointerDown={isAligningPanels ? handlePanelPointerDown(panel, 'move') : undefined}
-                      onPointerMove={isAligningPanels ? handlePanelPointerMove : undefined}
-                      onPointerUp={isAligningPanels ? handlePanelPointerUp : undefined}
-                      onPointerCancel={isAligningPanels ? handlePanelPointerUp : undefined}
-                    >
-                      <CompositePanelMedia
-                        panel={panel}
-                        fileData={panelBinaries[panel.patternId]}
-                        zoom={zoom}
-                        onMeasured={handlePanelMeasured}
-                      />
-
-                      {isAligningPanels && (
-                        <>
-                          {/* Top Alignment Control Bar on Panel */}
-                          <div
-                            onPointerDown={(e) => e.stopPropagation()}
-                            className="absolute top-1.5 left-1.5 right-1.5 flex items-center justify-between gap-1 rounded-lg bg-slate-900/85 text-white px-2 py-1 text-[11px] shadow-md backdrop-blur-xs"
-                          >
-                            <span className="font-semibold truncate">
-                              {idx + 1}. {panel.patternName}
-                            </span>
-                            <div className="flex items-center gap-1 shrink-0">
-                              {panel.sourceType === 'pdf' && numPages > 1 && onUpdatePanels && (
-                                <div className="inline-flex items-center gap-0.5 font-mono-tabular">
-                                  <button
-                                    type="button"
-                                    disabled={panel.pageNumber <= 1}
-                                    onClick={() =>
-                                      onUpdatePanels(
-                                        panels.map((item) =>
-                                          item.id === panel.id
-                                            ? { ...item, pageNumber: Math.max(1, item.pageNumber - 1) }
-                                            : item
-                                        )
-                                      )
-                                    }
-                                    className="px-1 hover:text-sky-300 disabled:opacity-40 cursor-pointer"
-                                  >
-                                    ‹
-                                  </button>
-                                  <span>
-                                    P{panel.pageNumber}/{numPages}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    disabled={panel.pageNumber >= numPages}
-                                    onClick={() =>
-                                      onUpdatePanels(
-                                        panels.map((item) =>
-                                          item.id === panel.id
-                                            ? {
-                                                ...item,
-                                                pageNumber: Math.min(numPages, item.pageNumber + 1),
-                                              }
-                                            : item
-                                        )
-                                      )
-                                    }
-                                    className="px-1 hover:text-sky-300 disabled:opacity-40 cursor-pointer"
-                                  >
-                                    ›
-                                  </button>
-                                </div>
-                              )}
-                              {panels.length > 1 && (
-                                <button
-                                  type="button"
-                                  onClick={() => setPendingRemovePanel(panel)}
-                                  aria-label={`Remove ${panel.patternName} from project`}
-                                  className="p-0.5 text-slate-300 hover:text-red-400 cursor-pointer"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                            </div>
-                          </div>
-
-                          {/* Corner Resize Handle */}
-                          <button
-                            type="button"
-                            aria-label={`Resize ${panel.patternName}`}
-                            style={{ touchAction: 'none' }}
-                            onPointerDown={handlePanelPointerDown(panel, 'resize')}
-                            onPointerMove={handlePanelPointerMove}
-                            onPointerUp={handlePanelPointerUp}
-                            onPointerCancel={handlePanelPointerUp}
-                            className="absolute -bottom-2 -right-2 w-8 h-8 rounded-full bg-[#0F5C6E] text-white shadow-md flex items-center justify-center cursor-nwse-resize border-2 border-white"
-                            title="Drag to resize chart width"
-                          >
-                            <Scaling className="w-3.5 h-3.5" />
-                          </button>
-                        </>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            ) : sourceType === 'pdf' ? (
+            {sourceType === 'pdf' ? (
               <div
                 style={{
                   width: `${Math.floor(displayWidth)}px`,
@@ -1472,23 +982,6 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
         )}
       </div>
 
-      <ConfirmModal
-        isOpen={pendingRemovePanel !== null}
-        title={pendingRemovePanel ? `Remove "${pendingRemovePanel.patternName}"?` : 'Remove Chart?'}
-        description={
-          pendingRemovePanel
-            ? `Remove "${pendingRemovePanel.patternName}" from this side-by-side project? The original pattern stays in your library.`
-            : ''
-        }
-        confirmLabel="Remove Chart"
-        onConfirm={() => {
-          if (pendingRemovePanel && onUpdatePanels) {
-            onUpdatePanels(panels.filter((item) => item.id !== pendingRemovePanel.id));
-          }
-          setPendingRemovePanel(null);
-        }}
-        onCancel={() => setPendingRemovePanel(null)}
-      />
     </div>
   );
 };

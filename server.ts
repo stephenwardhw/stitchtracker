@@ -5,7 +5,6 @@ import http from 'http';
 import path from 'path';
 import type { NextFunction, Request, Response } from 'express';
 import type {
-  CompositePanelLayout,
   CounterState,
   CursorColor,
   CursorState,
@@ -17,7 +16,6 @@ import type {
 } from './src/types/pattern.ts';
 import {
   adminUpdateUser,
-  canAccessViaCompositeProject,
   claimInitialAdminForUser,
   createPatternWithState,
   createUser,
@@ -278,32 +276,8 @@ function sanitizeExtraCounters(raw: unknown, fallback: ExtraCounterItem[]): Extr
   return out;
 }
 
-function sanitizePanels(raw: unknown, fallback?: CompositePanelLayout[]): CompositePanelLayout[] | undefined {
-  if (raw === undefined) return fallback;
-  if (!Array.isArray(raw)) return fallback;
-  const out: CompositePanelLayout[] = [];
-  for (const item of raw.slice(0, 12)) {
-    if (!item || typeof item !== 'object') continue;
-    const p = item as Partial<CompositePanelLayout>;
-    if (typeof p.patternId !== 'string' || !/^[a-zA-Z0-9_-]{4,80}$/.test(p.patternId)) continue;
-    out.push({
-      id: typeof p.id === 'string' && p.id.length > 0 && p.id.length <= 80 ? p.id : crypto.randomUUID(),
-      patternId: p.patternId,
-      patternName: typeof p.patternName === 'string' ? p.patternName.trim().slice(0, 120) || 'Pattern' : 'Pattern',
-      sourceType: p.sourceType === 'pdf' ? 'pdf' : 'image',
-      mimeType: typeof p.mimeType === 'string' ? p.mimeType.trim().slice(0, 120) : 'image/png',
-      pageNumber: Math.round(clampNum(p.pageNumber, 1, 2000, 1)),
-      x: Number(clampNum(p.x, 0, 10000, 0).toFixed(1)),
-      y: Number(clampNum(p.y, 0, 10000, 0).toFixed(1)),
-      width: Number(clampNum(p.width, 80, 4000, 420).toFixed(1)),
-    });
-  }
-  return out;
-}
-
 function sanitizeCounters(raw: unknown, fallback: CounterState): CounterState {
   const src = raw && typeof raw === 'object' ? (raw as Partial<CounterState>) : {};
-  const panels = sanitizePanels(src.panels, fallback.panels);
   return {
     rowCount: Math.round(clampNum(src.rowCount, 0, 100000, fallback.rowCount)),
     targetRows:
@@ -331,7 +305,6 @@ function sanitizeCounters(raw: unknown, fallback: CounterState): CounterState {
         ? Math.round(clampNum(src.repeatTarget, 1, 100000, 1))
         : fallback.repeatTarget,
     extraCounters: sanitizeExtraCounters(src.extraCounters, fallback.extraCounters || []),
-    ...(panels !== undefined ? { panels } : {}),
   };
 }
 
@@ -993,14 +966,11 @@ async function createApp() {
       const sourceType =
         req.body?.sourceType === 'pdf'
           ? 'pdf'
-          : req.body?.sourceType === 'composite'
-          ? 'composite'
           : req.body?.sourceType === 'image'
           ? 'image'
           : null;
       const allowedMimes = new Set([
         'application/pdf',
-        'application/json',
         'image/png',
         'image/jpeg',
         'image/webp',
@@ -1013,19 +983,17 @@ async function createApp() {
         ? rawMime
         : sourceType === 'pdf'
         ? 'application/pdf'
-        : sourceType === 'composite'
-        ? 'application/json'
         : 'image/png';
       const fileDataBase64 =
         typeof req.body?.fileDataBase64 === 'string' ? req.body.fileDataBase64 : '';
 
-      if (!name || !sourceType || (sourceType !== 'composite' && !fileDataBase64)) {
+      if (!name || !sourceType || !fileDataBase64) {
         res.status(400).json({ error: 'Pattern name, type, and file data are required.' });
         return;
       }
 
-      const fileBuf = fileDataBase64 ? Buffer.from(fileDataBase64, 'base64') : Buffer.alloc(0);
-      if (sourceType !== 'composite' && (fileBuf.length === 0 || fileBuf.length > MAX_UPLOAD_BYTES)) {
+      const fileBuf = Buffer.from(fileDataBase64, 'base64');
+      if (fileBuf.length === 0 || fileBuf.length > MAX_UPLOAD_BYTES) {
         res.status(400).json({ error: 'Pattern file must be between 1 byte and 25 MB.' });
         return;
       }
@@ -1064,26 +1032,10 @@ async function createApp() {
           targetRows: null,
           targetStitches: null,
           extraCounters: [],
-          ...(sourceType === 'composite' ? { panels: [] } : {}),
         }),
         notes: sanitizeNotes(req.body?.notes),
         updatedAt: now,
       };
-
-      if (sourceType === 'composite') {
-        const panelList = initialState.counters.panels || [];
-        if (panelList.length === 0) {
-          res.status(400).json({ error: 'Multi-pattern project must include at least one pattern.' });
-          return;
-        }
-        for (const panel of panelList) {
-          const panelAccess = await getAccessiblePatternForUser(panel.patternId, currentUser.id);
-          if (!panelAccess || panelAccess.pattern.sourceType === 'composite') {
-            res.status(403).json({ error: 'One or more selected patterns are unavailable.' });
-            return;
-          }
-        }
-      }
 
       await createPatternWithState(meta, fileBuf, initialState);
 
@@ -1115,22 +1067,8 @@ async function createApp() {
     asyncRoute(async (req: AuthedRequest, res) => {
       const currentUser = req.authUser!;
       const patternId = String(req.params.id || '');
-      const viaProjectId =
-        typeof req.query.viaProjectId === 'string' ? req.query.viaProjectId : '';
-
-      let accessible = await getAccessiblePatternForUser(patternId, currentUser.id);
-      let resolvedMeta = accessible?.pattern ?? null;
-
-      if (!resolvedMeta && viaProjectId) {
-        const allowedViaProject = await canAccessViaCompositeProject(
-          patternId,
-          viaProjectId,
-          currentUser.id
-        );
-        if (allowedViaProject) {
-          resolvedMeta = await getPatternMetaById(patternId);
-        }
-      }
+      const accessible = await getAccessiblePatternForUser(patternId, currentUser.id);
+      const resolvedMeta = accessible?.pattern ?? null;
 
       if (!resolvedMeta) {
         res.status(404).json({ error: 'Pattern not found' });

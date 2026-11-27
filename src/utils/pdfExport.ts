@@ -353,74 +353,11 @@ function drawMarginForPage(
 
 export async function exportAnnotatedPdf(
   project: PatternProject,
-  customFileName?: string,
-  panelBinaries?: Record<string, ArrayBuffer>
+  customFileName?: string
 ): Promise<string> {
   let pdfDoc: PDFDocument;
 
-  if (project.sourceType === 'composite') {
-    pdfDoc = await PDFDocument.create();
-    const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
-    const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
-    const ctx: MarginRenderContext = { pdfDoc, fontRegular, fontBold, project };
-
-    const panels = project.counters.panels || [];
-    const pad = 24;
-    let maxRight = 960;
-    let maxBottom = 640;
-
-    type DrawnPanel =
-      | { kind: 'image'; x: number; yTop: number; w: number; h: number; png: Awaited<ReturnType<typeof pdfDoc.embedPng>> }
-      | { kind: 'pdf'; x: number; yTop: number; w: number; h: number; embedded: Awaited<ReturnType<typeof pdfDoc.embedPage>> };
-
-    const drawn: DrawnPanel[] = [];
-    for (const panel of panels) {
-      const bin = panelBinaries?.[panel.patternId];
-      if (!bin || bin.byteLength === 0) continue;
-      if (panel.sourceType === 'image') {
-        const { bytes, width: imgW, height: imgH } = await imageBufferToPngBytes(
-          bin.slice(0),
-          panel.mimeType
-        );
-        const png = await pdfDoc.embedPng(bytes);
-        const h = (panel.width / imgW) * imgH;
-        drawn.push({ kind: 'image', x: panel.x, yTop: panel.y, w: panel.width, h, png });
-        maxRight = Math.max(maxRight, panel.x + panel.width + pad);
-        maxBottom = Math.max(maxBottom, panel.y + h + pad);
-      } else {
-        const srcDoc = await PDFDocument.load(bin.slice(0), { ignoreEncryption: true });
-        const pages = srcDoc.getPages();
-        const pageIdx = Math.max(0, Math.min(pages.length - 1, (panel.pageNumber || 1) - 1));
-        const embedded = await pdfDoc.embedPage(pages[pageIdx]);
-        const h = (panel.width / embedded.width) * embedded.height;
-        drawn.push({ kind: 'pdf', x: panel.x, yTop: panel.y, w: panel.width, h, embedded });
-        maxRight = Math.max(maxRight, panel.x + panel.width + pad);
-        maxBottom = Math.max(maxBottom, panel.y + h + pad);
-      }
-    }
-
-    const contentWidth = Math.max(600, maxRight);
-    const contentHeight = Math.max(700, maxBottom);
-    const page = pdfDoc.addPage([contentWidth + MARGIN_WIDTH, contentHeight]);
-    page.drawRectangle({
-      x: 0,
-      y: 0,
-      width: contentWidth,
-      height: contentHeight,
-      color: rgb(1, 1, 1),
-    });
-
-    for (const item of drawn) {
-      const pdfY = contentHeight - item.yTop - item.h;
-      if (item.kind === 'image') {
-        page.drawImage(item.png, { x: item.x, y: pdfY, width: item.w, height: item.h });
-      } else {
-        page.drawPage(item.embedded, { x: item.x, y: pdfY, width: item.w, height: item.h });
-      }
-    }
-
-    drawMarginForPage(page, 0, 0, contentWidth, contentHeight, 1, 1, project.notes, ctx);
-  } else if (project.sourceType === 'pdf') {
+  if (project.sourceType === 'pdf') {
     const srcDoc = await PDFDocument.load(project.fileData.slice(0), { ignoreEncryption: true });
     pdfDoc = await PDFDocument.create();
     const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);

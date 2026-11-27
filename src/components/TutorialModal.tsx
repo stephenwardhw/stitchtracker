@@ -3,7 +3,7 @@ import {
   BookOpen,
   ChevronLeft,
   ChevronRight,
-  Columns2,
+  FolderOpen,
   Grid,
   Hash,
   MessageSquareText,
@@ -29,9 +29,9 @@ interface TutorialStep {
 const TUTORIAL_STEPS: TutorialStep[] = [
   {
     id: 'patterns',
-    title: '1. Patterns & Side-by-Side Projects',
-    summary: 'Import PDF or image charts, switch patterns, or combine multiple charts side by side.',
-    icon: <Columns2 className="w-5 h-5 text-[#0F5C6E] dark:text-sky-400" />,
+    title: '1. Importing & Managing Patterns',
+    summary: 'Import PDF patterns or image charts, switch projects, and keep each pattern synced.',
+    icon: <FolderOpen className="w-5 h-5 text-[#0F5C6E] dark:text-sky-400" />,
     points: [
       {
         heading: 'Import PDFs or Images',
@@ -39,17 +39,12 @@ const TUTORIAL_STEPS: TutorialStep[] = [
           'Use Import File in the top bar (or open Saved Patterns) to upload chart images or multi-page PDF patterns. Every pattern remembers its own counters, cursors, and margin notes.',
       },
       {
-        heading: 'Side-by-Side Multi-Pattern Projects',
+        heading: 'Zoom, Navigate Pages & Lock Cursors',
         detail:
-          'In Saved Patterns, click New Side-by-Side Project and pick 2 or more uploaded patterns. All chosen charts open on one continuous horizontal knitting board so one row guide spans across every panel.',
-      },
-      {
-        heading: 'Move & Resize Panels to Align Rows',
-        detail:
-          'Turn on Align Panels in the toolbar of a side-by-side project to drag any pattern vertically/horizontally and resize it using its corner handle until row lines match across images. Your panel alignment saves automatically with your stitch counter state.',
+          'Use the canvas toolbar to zoom in or out, page through multi-page PDFs, and toggle the Lock button whenever you want to keep cursor lines safely in place while knitting.',
       },
     ],
-    tip: 'Use the Align Panels lock/toggle off once your charts line up so accidental touches never shift a panel mid-row.',
+    tip: 'Click your current pattern name in the top bar anytime to rename, share, delete, or switch between saved patterns.',
   },
   {
     id: 'counters',
@@ -118,7 +113,7 @@ const TUTORIAL_STEPS: TutorialStep[] = [
       {
         heading: 'Export PDF with Custom Filename',
         detail:
-          'Click Export PDF to choose a custom output filename and generate a PDF that places a dedicated Pattern Notes margin column right beside your pattern pages (including side-by-side projects).',
+          'Click Export PDF to choose a custom output filename and generate a PDF that places a dedicated Pattern Notes margin column right beside your pattern pages.',
       },
     ],
     tip: 'Toggle Markers off on the toolbar anytime you want an unobstructed view of dense symbols.',
@@ -145,7 +140,7 @@ const TUTORIAL_STEPS: TutorialStep[] = [
           'Install Rowline onto your home screen or desktop using the Install button, manage your password via your username button, and manage accounts/password resets on /admin (for Administrators).',
       },
     ],
-    tip: 'On desktop browsers, the side-by-side workspace layout stays active all the way down to narrow 400px windows before switching to the compact mobile bar.',
+    tip: 'On desktop browsers, the split workspace layout stays active all the way down to narrow 400px windows before switching to the compact mobile bar.',
   },
 ];
 

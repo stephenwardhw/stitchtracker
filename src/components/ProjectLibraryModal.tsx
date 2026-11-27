@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  Columns2,
   FileImage,
   FileText,
   FolderOpen,
@@ -25,7 +24,6 @@ interface ProjectLibraryModalProps {
   onClose: () => void;
   onSelectProject: (id: string) => void;
   onUploadFile: (file: File) => Promise<void>;
-  onOpenCreateComposite: () => void;
   onDeleteProject: (id: string) => Promise<void>;
   onRenameProject: (id: string, newName: string) => Promise<void>;
   onUpdateSharing: (id: string, sharedWithUsernames: string[]) => Promise<void>;
@@ -42,7 +40,6 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
   onClose,
   onSelectProject,
   onUploadFile,
-  onOpenCreateComposite,
   onDeleteProject,
   onRenameProject,
   onUpdateSharing,
@@ -168,29 +165,15 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
             onChange={handleFileChange}
             className="hidden"
           />
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <button
-              type="button"
-              disabled={isUploading}
-              onClick={() => fileInputRef.current?.click()}
-              className="min-h-[44px] px-3 inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F5C6E] hover:bg-[#0D4B59] text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
-            >
-              <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>{isUploading ? 'Uploading...' : 'Import PDF / Image'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                onClose();
-                onOpenCreateComposite();
-              }}
-              className="min-h-[44px] px-3 inline-flex items-center justify-center gap-2 rounded-xl border border-[#0F5C6E]/35 bg-white dark:bg-slate-800 text-[#0F5C6E] dark:text-sky-300 hover:bg-[#0F5C6E]/8 dark:hover:bg-sky-400/10 text-xs font-semibold transition-colors cursor-pointer"
-            >
-              <Columns2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-              <span>New Side-by-Side Project</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            disabled={isUploading}
+            onClick={() => fileInputRef.current?.click()}
+            className="w-full min-h-[44px] px-3 inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F5C6E] hover:bg-[#0D4B59] text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+          >
+            <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>{isUploading ? 'Uploading...' : 'Import PDF or Image Pattern'}</span>
+          </button>
           {uploadError && <p className="text-xs text-red-600 dark:text-red-400">{uploadError}</p>}
         </div>
 
@@ -201,7 +184,6 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
             const isSharingThis = sharingId === p.id;
             const sharedList = p.sharedWithUsernames || [];
             const availableToAdd = directoryUsers.filter((u) => !sharedList.includes(u.username));
-            const panelCount = p.sourceType === 'composite' ? (p.counters.panels?.length ?? 0) : 0;
 
             return (
               <div
@@ -247,9 +229,7 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
                         className="w-full text-left cursor-pointer group"
                       >
                         <div className="flex items-center gap-2">
-                          {p.sourceType === 'composite' ? (
-                            <Columns2 className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" aria-hidden="true" />
-                          ) : p.sourceType === 'pdf' ? (
+                          {p.sourceType === 'pdf' ? (
                             <FileText className="w-4 h-4 text-[#0F5C6E] dark:text-sky-400 shrink-0" aria-hidden="true" />
                           ) : (
                             <FileImage className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
@@ -259,9 +239,7 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
                           </span>
                         </div>
                         <p className="mt-0.5 text-xs font-mono-tabular text-slate-500 dark:text-slate-400">
-                          {p.sourceType === 'composite'
-                            ? `SIDE-BY-SIDE (${panelCount} ${panelCount === 1 ? 'chart' : 'charts'})`
-                            : p.sourceType.toUpperCase()}{' '}
+                          {p.sourceType.toUpperCase()}{' '}
                           · Row {p.counters.rowCount} · St {p.counters.stitchCount} ·{' '}
                           {p.notes.length} {p.notes.length === 1 ? 'note' : 'notes'}
                           {!isOwner && p.ownerUsername ? ` · Shared by @${p.ownerUsername}` : ''}

@@ -1,7 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   BookOpen,
-  Columns2,
   FileDown,
   FolderOpen,
   MessageSquareText,
@@ -19,7 +18,6 @@ import { AccountSecurityModal } from './components/AccountSecurityModal';
 import { AdminDashboard } from './components/AdminDashboard';
 import { AuthScreen } from './components/AuthScreen';
 import { CounterPanel } from './components/CounterPanel';
-import { CreateProjectModal } from './components/CreateProjectModal';
 import { ExportPdfModal } from './components/ExportPdfModal';
 import { NotesPanel } from './components/NotesPanel';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -30,7 +28,6 @@ import { TutorialModal } from './components/TutorialModal';
 import { useAutoSavePattern } from './hooks/useAutoSavePattern';
 import {
   AuthUser,
-  CompositePanelLayout,
   CounterState,
   CursorState,
   DEFAULT_COUNTER_STATE,
@@ -83,7 +80,6 @@ function normalizeCounters(counters?: Partial<CounterState>): CounterState {
     ...DEFAULT_COUNTER_STATE,
     ...counters,
     extraCounters: Array.isArray(counters?.extraCounters) ? counters.extraCounters : [],
-    panels: Array.isArray(counters?.panels) ? counters.panels : undefined,
   };
 }
 
@@ -127,7 +123,6 @@ export default function App() {
   const [routePath, setRoutePath] = useState<string>(() => window.location.pathname);
   const [projects, setProjects] = useState<PatternProject[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string>('');
-  const [panelBinaries, setPanelBinaries] = useState<Record<string, ArrayBuffer>>({});
   const [isInitializing, setIsInitializing] = useState(true);
   const [isLoadingFile, setIsLoadingFile] = useState(false);
   const [dirtyRevision, setDirtyRevision] = useState(0);
@@ -135,7 +130,6 @@ export default function App() {
   const [rightRailMode, setRightRailMode] = useState<RightRailMode>('split');
   const [mobileSheet, setMobileSheet] = useState<MobileSheet>('none');
   const [isLibraryOpen, setIsLibraryOpen] = useState(false);
-  const [isCreateProjectOpen, setIsCreateProjectOpen] = useState(false);
   const [isTutorialOpen, setIsTutorialOpen] = useState(false);
   const [isAccountOpen, setIsAccountOpen] = useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
@@ -147,27 +141,8 @@ export default function App() {
   const quickUploadRef = useRef<HTMLInputElement>(null);
   const activeProjectIdRef = useRef<string>('');
   const currentUserRef = useRef<AuthUser | null>(null);
-  const attemptedPanelFetchRef = useRef<Set<string>>(new Set());
 
   const activeProject = projects.find((p) => p.id === activeProjectId) || projects[0] || null;
-
-  const mergedPanelBinaries = useMemo(() => {
-    const map: Record<string, ArrayBuffer> = { ...panelBinaries };
-    for (const proj of projects) {
-      if (proj.sourceType !== 'composite' && proj.fileData.byteLength > 0) {
-        map[proj.id] = proj.fileData;
-      }
-    }
-    return map;
-  }, [panelBinaries, projects]);
-
-  const mergedPanelBinariesRef = useRef<Record<string, ArrayBuffer>>(mergedPanelBinaries);
-  mergedPanelBinariesRef.current = mergedPanelBinaries;
-
-  const availableSinglePatterns = useMemo(
-    () => projects.filter((p) => p.sourceType !== 'composite'),
-    [projects]
-  );
 
   const { syncStatus, hasUnsavedChanges, syncPendingNow, markSynced, markOffline } =
     useAutoSavePattern({
@@ -225,48 +200,8 @@ export default function App() {
     }, 3600);
   }, []);
 
-  const ensureCompositePanelBinaries = useCallback(
-    async (
-      project: PatternProject,
-      knownBinaries: Record<string, ArrayBuffer>
-    ): Promise<Record<string, ArrayBuffer>> => {
-      if (project.sourceType !== 'composite' || !project.counters.panels?.length) {
-        return knownBinaries;
-      }
-      const uniqueIds = Array.from(new Set(project.counters.panels.map((p) => p.patternId)));
-      const missingIds = uniqueIds.filter((id) => {
-        if (knownBinaries[id] && knownBinaries[id].byteLength > 0) return false;
-        return !attemptedPanelFetchRef.current.has(`${project.id}:${id}`);
-      });
-      if (missingIds.length === 0) {
-        return knownBinaries;
-      }
-      const fetchedEntries: Record<string, ArrayBuffer> = {};
-      await Promise.all(
-        missingIds.map(async (panelPatternId) => {
-          attemptedPanelFetchRef.current.add(`${project.id}:${panelPatternId}`);
-          try {
-            const buf = await fetchPatternBinary(panelPatternId, project.id);
-            fetchedEntries[panelPatternId] = buf;
-          } catch {
-            // Leave missing so individual panel UI can show unavailable state cleanly
-          }
-        })
-      );
-      if (Object.keys(fetchedEntries).length > 0) {
-        setPanelBinaries((prev) => ({ ...prev, ...fetchedEntries }));
-      }
-      return { ...knownBinaries, ...fetchedEntries };
-    },
-    []
-  );
-
   const ensureBinaryLoaded = useCallback(
     async (userId: string, project: PatternProject): Promise<PatternProject> => {
-      if (project.sourceType === 'composite') {
-        await ensureCompositePanelBinaries(project, mergedPanelBinariesRef.current);
-        return project;
-      }
       if (project.fileData && project.fileData.byteLength > 0) {
         return project;
       }
@@ -281,14 +216,8 @@ export default function App() {
         setIsLoadingFile(false);
       }
     },
-    [ensureCompositePanelBinaries]
+    []
   );
-
-  // Hydrate missing constituent binaries whenever a composite project is active or gains new panels
-  useEffect(() => {
-    if (!activeProject || activeProject.sourceType !== 'composite') return;
-    void ensureCompositePanelBinaries(activeProject, mergedPanelBinaries);
-  }, [activeProject, mergedPanelBinaries, ensureCompositePanelBinaries]);
 
   const loadUserWorkspace = useCallback(
     async (user: AuthUser) => {
@@ -371,15 +300,7 @@ export default function App() {
         if (chosen) {
           setActiveProjectId(chosen.id);
           setStoredActiveProjectId(user.id, chosen.id);
-          if (chosen.sourceType === 'composite') {
-            const initialBinaries: Record<string, ArrayBuffer> = {};
-            for (const proj of mergedProjects) {
-              if (proj.sourceType !== 'composite' && proj.fileData.byteLength > 0) {
-                initialBinaries[proj.id] = proj.fileData;
-              }
-            }
-            await ensureCompositePanelBinaries(chosen, initialBinaries);
-          } else if (chosen.fileData.byteLength === 0) {
+          if (chosen.fileData.byteLength === 0) {
             await ensureBinaryLoaded(user.id, chosen);
           }
         }
@@ -389,7 +310,7 @@ export default function App() {
         setIsInitializing(false);
       }
     },
-    [ensureBinaryLoaded, ensureCompositePanelBinaries, markOffline, markSynced, showToast]
+    [ensureBinaryLoaded, markOffline, markSynced, showToast]
   );
 
   const loadUserWorkspaceRef = useRef(loadUserWorkspace);
@@ -479,21 +400,14 @@ export default function App() {
 
     setActivePatternOnServer(id).catch(() => {});
     const target = projects.find((p) => p.id === id);
-    if (target) {
-      if (target.sourceType === 'composite') {
-        ensureCompositePanelBinaries(target, mergedPanelBinaries).catch(() => {});
-      } else if (target.fileData.byteLength === 0) {
-        ensureBinaryLoaded(user.id, target).catch((err) => {
-          showToast(err instanceof Error ? err.message : 'Unable to load pattern file.', 'error');
-        });
-      }
+    if (target && target.fileData.byteLength === 0) {
+      ensureBinaryLoaded(user.id, target).catch((err) => {
+        showToast(err instanceof Error ? err.message : 'Unable to load pattern file.', 'error');
+      });
     }
   };
 
-  const uploadSinglePatternFile = async (
-    file: File,
-    activateAfterUpload = true
-  ): Promise<PatternProject> => {
+  const handleUploadFile = async (file: File) => {
     const user = currentUserRef.current;
     if (!user) {
       throw new Error('You must be signed in to upload patterns.');
@@ -542,67 +456,12 @@ export default function App() {
 
     await cacheProjectForUser(user.id, newProject);
     setProjects((prev) => [newProject, ...prev]);
-    if (activateAfterUpload) {
-      setActiveProjectId(newProject.id);
-      setStoredActiveProjectId(user.id, newProject.id);
-      setActiveNoteId(null);
-      setIsCalibratingBox(false);
-    }
-    markSynced();
-    return newProject;
-  };
-
-  const handleUploadFile = async (file: File) => {
-    const uploaded = await uploadSinglePatternFile(file, true);
-    showToast(`Saved "${uploaded.name}" to your library.`);
-  };
-
-  const handleCreateCompositeProject = async (
-    name: string,
-    panels: CompositePanelLayout[]
-  ) => {
-    const user = currentUserRef.current;
-    if (!user) return;
-    const initialCursor: CursorState = {
-      ...DEFAULT_CURSOR_STATE,
-      xPercent: 50,
-      yPercent: 50,
-      rowDirection: 'bottom-up',
-    };
-    const initialCounters: CounterState = {
-      ...DEFAULT_COUNTER_STATE,
-      rowCount: 1,
-      stitchCount: 1,
-      panels,
-    };
-
-    const serverMeta = await uploadPatternToServer({
-      name,
-      sourceType: 'composite',
-      mimeType: 'application/vnd.rowline-composite',
-      pageCount: 1,
-      currentPage: 1,
-      cursor: initialCursor,
-      counters: initialCounters,
-      notes: [],
-    });
-
-    const newProject: PatternProject = {
-      ...mergeSummaryWithCache(serverMeta, undefined),
-      fileData: new ArrayBuffer(0),
-    };
-
-    await cacheProjectForUser(user.id, newProject);
-    setProjects((prev) => [newProject, ...prev]);
     setActiveProjectId(newProject.id);
     setStoredActiveProjectId(user.id, newProject.id);
     setActiveNoteId(null);
     setIsCalibratingBox(false);
-    setIsCreateProjectOpen(false);
-    setIsLibraryOpen(false);
     markSynced();
-    await ensureCompositePanelBinaries(newProject, mergedPanelBinaries);
-    showToast(`Created side-by-side project "${name}".`);
+    showToast(`Saved "${newProject.name}" to your library.`);
   };
 
   const handleDeleteProject = async (id: string) => {
@@ -617,9 +476,7 @@ export default function App() {
         setActiveProjectId(nextId);
         setStoredActiveProjectId(user.id, nextId);
         setActivePatternOnServer(nextId).catch(() => {});
-        if (remaining[0].sourceType === 'composite') {
-          ensureCompositePanelBinaries(remaining[0], mergedPanelBinaries).catch(() => {});
-        } else if (remaining[0].fileData.byteLength === 0) {
+        if (remaining[0].fileData.byteLength === 0) {
           ensureBinaryLoaded(user.id, remaining[0]).catch(() => {});
         }
       }
@@ -655,13 +512,11 @@ export default function App() {
     await logoutAccount();
     setCurrentUser(null);
     setProjects([]);
-    setPanelBinaries({});
     setActiveProjectId('');
     setActiveNoteId(null);
     setIsCalibratingBox(false);
     setIsAccountOpen(false);
     setIsLibraryOpen(false);
-    setIsCreateProjectOpen(false);
     if (window.location.pathname !== '/') {
       window.history.replaceState({}, '', '/');
       setRoutePath('/');
@@ -825,16 +680,6 @@ export default function App() {
     [updateActiveProject]
   );
 
-  const handleUpdatePanels = useCallback(
-    (panels: CompositePanelLayout[]) => {
-      updateActiveProject((proj) => ({
-        ...proj,
-        counters: { ...proj.counters, panels },
-      }));
-    },
-    [updateActiveProject]
-  );
-
   const handleExportPdf = () => {
     if (!activeProject || isExporting) return;
     setIsExportModalOpen(true);
@@ -844,23 +689,13 @@ export default function App() {
     if (!activeProject || isExporting) return;
     setIsExporting(true);
     try {
-      if (activeProject.sourceType === 'composite') {
-        const loadedBins = await ensureCompositePanelBinaries(
-          activeProject,
-          mergedPanelBinaries
-        );
-        const savedName = await exportAnnotatedPdf(activeProject, fileName, loadedBins);
-        setIsExportModalOpen(false);
-        showToast(`Saved ${savedName} with side margin notes.`);
-      } else {
-        const target =
-          activeProject.fileData.byteLength > 0 || !currentUser
-            ? activeProject
-            : await ensureBinaryLoaded(currentUser.id, activeProject);
-        const savedName = await exportAnnotatedPdf(target, fileName);
-        setIsExportModalOpen(false);
-        showToast(`Saved ${savedName} with side margin notes.`);
-      }
+      const target =
+        activeProject.fileData.byteLength > 0 || !currentUser
+          ? activeProject
+          : await ensureBinaryLoaded(currentUser.id, activeProject);
+      const savedName = await exportAnnotatedPdf(target, fileName);
+      setIsExportModalOpen(false);
+      showToast(`Saved ${savedName} with side margin notes.`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'PDF export failed.', 'error');
     } finally {
@@ -1008,16 +843,6 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => setIsCreateProjectOpen(true)}
-            title="Create side-by-side multi-pattern project"
-            className="hidden md:inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Columns2 className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Side-by-Side</span>
-          </button>
-
-          <button
-            type="button"
             onClick={() => setIsTutorialOpen(true)}
             title="Open Rowline user guide"
             aria-label="Open Rowline tutorial"
@@ -1079,8 +904,7 @@ export default function App() {
       <main className="flex-1 flex flex-col min-[400px]:flex-row min-h-0 overflow-hidden">
         {/* Pattern Document Stage */}
         <div className="flex-1 min-w-0 min-h-0 flex flex-col relative">
-          {activeProject.sourceType !== 'composite' &&
-          (isLoadingFile || activeProject.fileData.byteLength === 0) ? (
+          {isLoadingFile || activeProject.fileData.byteLength === 0 ? (
             <div className="flex-1 flex items-center justify-center bg-slate-100/80 dark:bg-slate-950 text-sm text-slate-600 dark:text-slate-400">
               Loading pattern file...
             </div>
@@ -1097,12 +921,8 @@ export default function App() {
               stitchCount={activeProject.counters.stitchCount}
               notes={activeProject.notes}
               activeNoteId={activeNoteId}
-              panels={activeProject.counters.panels}
-              panelBinaries={mergedPanelBinaries}
-              availableSinglePatterns={availableSinglePatterns}
               isCalibratingBox={isCalibratingBox}
               onCalibratingBoxChange={setIsCalibratingBox}
-              onUpdatePanels={handleUpdatePanels}
               onPageCountDetected={handlePageCountDetected}
               onPageChange={handlePageChange}
               onCursorChange={handleCursorChange}
@@ -1394,25 +1214,12 @@ export default function App() {
         onClose={() => setIsLibraryOpen(false)}
         onSelectProject={handleSelectProject}
         onUploadFile={handleUploadFile}
-        onOpenCreateComposite={() => {
-          setIsLibraryOpen(false);
-          setIsCreateProjectOpen(true);
-        }}
         onDeleteProject={handleDeleteProject}
         onRenameProject={handleRenameProject}
         onUpdateSharing={handleUpdateSharing}
         onOpenAccount={() => setIsAccountOpen(true)}
         onOpenAdmin={() => void navigateTo('/admin')}
         onLogout={handleLogout}
-      />
-
-      {/* Side-by-Side Multi-Pattern Project Builder */}
-      <CreateProjectModal
-        isOpen={isCreateProjectOpen}
-        patterns={projects}
-        onClose={() => setIsCreateProjectOpen(false)}
-        onUploadSinglePattern={(file) => uploadSinglePatternFile(file, false)}
-        onCreateCompositeProject={handleCreateCompositeProject}
       />
 
       {/* Interactive Tutorial / User Guide */}
