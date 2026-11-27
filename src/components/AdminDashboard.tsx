@@ -24,6 +24,7 @@ import {
   setAdminUserPassword,
   updateAdminUser,
 } from '../utils/api';
+import { ConfirmModal } from './ConfirmModal';
 
 interface AdminDashboardProps {
   currentUser: AuthUser;
@@ -85,7 +86,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // Inline edit display name & delete confirmation
   const [editingNameUserId, setEditingNameUserId] = useState<string | null>(null);
   const [editingNameDraft, setEditingNameDraft] = useState('');
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [pendingDeleteUser, setPendingDeleteUser] = useState<AdminUserSummary | null>(null);
   const [busyUserId, setBusyUserId] = useState<string | null>(null);
 
   const loadDirectory = useCallback(async () => {
@@ -269,7 +270,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setBusyUserId(user.id);
     try {
       await deleteAdminUser(user.id);
-      setConfirmDeleteId(null);
+      setPendingDeleteUser(null);
       await loadDirectory();
       showStatus(`Removed account @${user.username}.`);
     } catch (err) {
@@ -640,35 +641,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
                           {/* Delete Account */}
                           {!isSelf && !isLastAdmin && (
-                            confirmDeleteId === u.id ? (
-                              <div className="flex items-center gap-1">
-                                <button
-                                  type="button"
-                                  disabled={isBusy}
-                                  onClick={() => void handleDeleteUser(u)}
-                                  className="h-9 px-2.5 rounded-lg bg-red-600 text-white text-xs font-semibold cursor-pointer"
-                                >
-                                  Confirm Delete
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteId(null)}
-                                  className="h-9 px-2 text-xs text-slate-500 cursor-pointer"
-                                >
-                                  Cancel
-                                </button>
-                              </div>
-                            ) : (
-                              <button
-                                type="button"
-                                disabled={isBusy}
-                                onClick={() => setConfirmDeleteId(u.id)}
-                                aria-label={`Delete @${u.username}`}
-                                className="min-w-[36px] h-9 px-2 flex items-center justify-center rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
-                              >
-                                <Trash2 className="w-4 h-4" />
-                              </button>
-                            )
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => setPendingDeleteUser(u)}
+                              aria-label={`Delete @${u.username}`}
+                              className="min-w-[36px] h-9 px-2 flex items-center justify-center rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
                           )}
                         </div>
                       </div>
@@ -1015,6 +996,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        isOpen={pendingDeleteUser !== null}
+        title={pendingDeleteUser ? `Delete @${pendingDeleteUser.username}?` : 'Delete Account?'}
+        description={
+          pendingDeleteUser
+            ? `This will permanently delete @${pendingDeleteUser.username}, all ${pendingDeleteUser.ownedPatternCount} owned pattern(s), and their saved counters and margin notes.`
+            : ''
+        }
+        confirmLabel="Delete Account"
+        isBusy={pendingDeleteUser !== null && busyUserId === pendingDeleteUser.id}
+        onConfirm={async () => {
+          if (pendingDeleteUser) {
+            await handleDeleteUser(pendingDeleteUser);
+          }
+        }}
+        onCancel={() => setPendingDeleteUser(null)}
+      />
     </div>
   );
 };

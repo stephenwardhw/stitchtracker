@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS `patterns` (
   `id` VARCHAR(80) NOT NULL PRIMARY KEY,
   `owner_id` VARCHAR(64) NOT NULL,
   `name` VARCHAR(255) NOT NULL,
-  `source_type` ENUM('pdf', 'image') NOT NULL,
+  `source_type` ENUM('pdf', 'image', 'composite') NOT NULL,
   `mime_type` VARCHAR(128) NOT NULL,
   `page_count` INT NOT NULL DEFAULT 1,
   `is_sample` TINYINT(1) NOT NULL DEFAULT 0,

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, Crosshair, FileDown, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { PatternNote } from '../types/pattern';
+import { ConfirmModal } from './ConfirmModal';
 
 interface NotesPanelProps {
   notes: PatternNote[];
@@ -41,6 +42,7 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState('');
   const [editRowStr, setEditRowStr] = useState('');
+  const [pendingDeleteNote, setPendingDeleteNote] = useState<PatternNote | null>(null);
   const noteRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
   useEffect(() => {
@@ -284,7 +286,7 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={() => onDeleteNote(note.id)}
+                          onClick={() => setPendingDeleteNote(note)}
                           title="Delete note"
                           aria-label="Delete note"
                           className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 dark:text-slate-400 dark:hover:text-red-400 dark:hover:bg-red-950/50 cursor-pointer"
@@ -293,6 +295,18 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
                         </button>
                       </div>
                     </div>
+
+                    <ConfirmModal
+                      isOpen={pendingDeleteNote?.id === note.id}
+                      title="Delete Margin Note?"
+                      description={`Delete "${note.text.slice(0, 100)}${note.text.length > 100 ? '...' : ''}"? This cannot be undone.`}
+                      confirmLabel="Delete Note"
+                      onConfirm={() => {
+                        onDeleteNote(note.id);
+                        setPendingDeleteNote(null);
+                      }}
+                      onCancel={() => setPendingDeleteNote(null)}
+                    />
 
                     <p className="mt-1.5 text-sm text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
                       {note.text}

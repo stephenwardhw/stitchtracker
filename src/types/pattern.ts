@@ -1,6 +1,7 @@
-export type PatternSourceType = 'pdf' | 'image';
+export type PatternSourceType = 'pdf' | 'image' | 'composite';
 export type RowDirection = 'bottom-up' | 'top-down';
 export type CursorColor = 'amber' | 'sky' | 'teal' | 'rose';
+export type ExtraCounterColor = 'teal' | 'amber' | 'sky' | 'rose' | 'violet' | 'emerald';
 
 export interface CursorState {
   xPercent: number;
@@ -8,13 +9,36 @@ export interface CursorState {
   showHorizontal: boolean;
   showVertical: boolean;
   locked: boolean;
+  tuningLocked: boolean;
   stepYPercent: number;
   stepXPercent: number;
   bandHeightPercent: number;
+  bandWidthPercent: number;
   linkRowToCursor: boolean;
   linkStitchToCursor: boolean;
   rowDirection: RowDirection;
   color: CursorColor;
+}
+
+export interface ExtraCounterItem {
+  id: string;
+  label: string;
+  description: string;
+  count: number;
+  target: number | null;
+  color: ExtraCounterColor;
+}
+
+export interface CompositePanelLayout {
+  id: string;
+  patternId: string;
+  patternName: string;
+  sourceType: 'pdf' | 'image';
+  mimeType: string;
+  pageNumber: number;
+  x: number;
+  y: number;
+  width: number;
 }
 
 export interface CounterState {
@@ -25,6 +49,8 @@ export interface CounterState {
   repeatCount: number;
   repeatLabel: string;
   repeatTarget: number | null;
+  extraCounters: ExtraCounterItem[];
+  panels?: CompositePanelLayout[];
 }
 
 export interface PatternNote {
@@ -87,9 +113,11 @@ export const DEFAULT_CURSOR_STATE: CursorState = {
   showHorizontal: true,
   showVertical: true,
   locked: false,
+  tuningLocked: false,
   stepYPercent: 3.1,
   stepXPercent: 4.0,
   bandHeightPercent: 2.6,
+  bandWidthPercent: 2.4,
   linkRowToCursor: true,
   linkStitchToCursor: false,
   rowDirection: 'bottom-up',
@@ -104,4 +132,5 @@ export const DEFAULT_COUNTER_STATE: CounterState = {
   repeatCount: 1,
   repeatLabel: 'Cable Repeat',
   repeatTarget: 8,
+  extraCounters: [],
 };

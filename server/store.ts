@@ -187,7 +187,7 @@ async function createSchemaTables(dbPool: Pool): Promise<void> {
       id VARCHAR(80) NOT NULL PRIMARY KEY,
       owner_id VARCHAR(64) NOT NULL,
       name VARCHAR(255) NOT NULL,
-      source_type ENUM('pdf', 'image') NOT NULL,
+      source_type ENUM('pdf', 'image', 'composite') NOT NULL,
       mime_type VARCHAR(128) NOT NULL,
       page_count INT NOT NULL DEFAULT 1,
       is_sample TINYINT(1) NOT NULL DEFAULT 0,
@@ -198,6 +198,18 @@ async function createSchemaTables(dbPool: Pool): Promise<void> {
         FOREIGN KEY (owner_id) REFERENCES users (id) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
+
+  // Upgrade older tables that only allowed ('pdf', 'image')
+  const [colRows] = await dbPool.execute<RowDataPacket[]>(
+    `SELECT COLUMN_TYPE FROM INFORMATION_SCHEMA.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'patterns' AND COLUMN_NAME = 'source_type' LIMIT 1`
+  );
+  const colType = String(colRows[0]?.COLUMN_TYPE ?? '');
+  if (colType && !colType.includes('composite')) {
+    await dbPool.execute(
+      `ALTER TABLE patterns MODIFY COLUMN source_type ENUM('pdf', 'image', 'composite') NOT NULL`
+    );
+  }
 
   await dbPool.execute(`
     CREATE TABLE IF NOT EXISTS pattern_files (
@@ -312,8 +324,8 @@ export async function migrateLegacyStoreToMysql(dbPool?: Pool): Promise<{
           p.id,
           p.ownerId,
           p.name,
-          p.sourceType === 'pdf' ? 'pdf' : 'image',
-          p.mimeType || (p.sourceType === 'pdf' ? 'application/pdf' : 'image/png'),
+          p.sourceType === 'pdf' ? 'pdf' : p.sourceType === 'composite' ? 'composite' : 'image',
+          p.mimeType || (p.sourceType === 'pdf' ? 'application/pdf' : p.sourceType === 'composite' ? 'application/json' : 'image/png'),
           typeof p.pageCount === 'number' ? p.pageCount : 1,
           p.isSample ? 1 : 0,
           typeof p.createdAt === 'number' ? p.createdAt : Date.now(),
@@ -863,7 +875,12 @@ export async function listAccessiblePatternsForUser(userId: string): Promise<Acc
           id: pid,
           ownerId: String(row.owner_id),
           name: String(row.name),
-          sourceType: row.source_type === 'pdf' ? 'pdf' : 'image',
+          sourceType:
+            row.source_type === 'pdf'
+              ? 'pdf'
+              : row.source_type === 'composite'
+              ? 'composite'
+              : 'image',
           mimeType: String(row.mime_type),
           pageCount: Number(row.page_count ?? 1),
           sharedWithUserIds: shareIdsByPattern.get(pid) ?? [],
@@ -929,7 +946,12 @@ export async function getAccessiblePatternForUser(
         id: String(row.id),
         ownerId: String(row.owner_id),
         name: String(row.name),
-        sourceType: row.source_type === 'pdf' ? 'pdf' : 'image',
+        sourceType:
+          row.source_type === 'pdf'
+            ? 'pdf'
+            : row.source_type === 'composite'
+            ? 'composite'
+            : 'image',
         mimeType: String(row.mime_type),
         pageCount: Number(row.page_count ?? 1),
         sharedWithUserIds: shareRows.map((r) => String(r.user_id)),
@@ -971,7 +993,12 @@ export async function getPatternMetaById(patternId: string): Promise<PatternMeta
       id: String(row.id),
       ownerId: String(row.owner_id),
       name: String(row.name),
-      sourceType: row.source_type === 'pdf' ? 'pdf' : 'image',
+      sourceType:
+        row.source_type === 'pdf'
+          ? 'pdf'
+          : row.source_type === 'composite'
+          ? 'composite'
+          : 'image',
       mimeType: String(row.mime_type),
       pageCount: Number(row.page_count ?? 1),
       sharedWithUserIds: shareRows.map((r) => String(r.user_id)),
@@ -1010,10 +1037,12 @@ export async function createPatternWithState(
           meta.updatedAt,
         ]
       );
-      await conn.execute(
-        `INSERT INTO pattern_files (pattern_id, file_data) VALUES (?, ?)`,
-        [meta.id, fileBuf]
-      );
+      if (fileBuf.length > 0) {
+        await conn.execute(
+          `INSERT INTO pattern_files (pattern_id, file_data) VALUES (?, ?)`,
+          [meta.id, fileBuf]
+        );
+      }
       await conn.execute(
         `INSERT INTO user_pattern_states (
           user_id, pattern_id, current_page, cursor_json, counters_json, notes_json, updated_at
@@ -1042,6 +1071,31 @@ export async function createPatternWithState(
   } catch (err) {
     wrapDbError(err, 'createPatternWithState');
   }
+}
+
+export async function canAccessViaCompositeProject(
+  targetPatternId: string,
+  compositeProjectId: string,
+  userId: string
+): Promise<boolean> {
+  const composite = await getAccessiblePatternForUser(compositeProjectId, userId);
+  if (!composite || composite.pattern.sourceType !== 'composite') return false;
+  const userPanels = composite.state?.counters?.panels;
+  if (Array.isArray(userPanels) && userPanels.some((p) => p.patternId === targetPatternId)) {
+    return true;
+  }
+  // Fall back to owner's panel list if recipient hasn't saved custom state yet
+  if (composite.pattern.ownerId !== userId) {
+    const ownerComposite = await getAccessiblePatternForUser(
+      compositeProjectId,
+      composite.pattern.ownerId
+    );
+    const ownerPanels = ownerComposite?.state?.counters?.panels;
+    if (Array.isArray(ownerPanels) && ownerPanels.some((p) => p.patternId === targetPatternId)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export async function readPatternBinary(patternId: string): Promise<Buffer | null> {

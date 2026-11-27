@@ -1,5 +1,7 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BookOpen,
+  Columns2,
   FileDown,
   FolderOpen,
   MessageSquareText,
@@ -17,15 +19,18 @@ import { AccountSecurityModal } from './components/AccountSecurityModal';
 import { AdminDashboard } from './components/AdminDashboard';
 import { AuthScreen } from './components/AuthScreen';
 import { CounterPanel } from './components/CounterPanel';
+import { CreateProjectModal } from './components/CreateProjectModal';
 import { ExportPdfModal } from './components/ExportPdfModal';
 import { NotesPanel } from './components/NotesPanel';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PatternCanvas } from './components/PatternCanvas';
 import { ProjectLibraryModal } from './components/ProjectLibraryModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { TutorialModal } from './components/TutorialModal';
 import { useAutoSavePattern } from './hooks/useAutoSavePattern';
 import {
   AuthUser,
+  CompositePanelLayout,
   CounterState,
   CursorState,
   DEFAULT_COUNTER_STATE,
@@ -66,6 +71,31 @@ function createId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
+function normalizeCursor(cursor?: Partial<CursorState>): CursorState {
+  return {
+    ...DEFAULT_CURSOR_STATE,
+    ...cursor,
+  };
+}
+
+function normalizeCounters(counters?: Partial<CounterState>): CounterState {
+  return {
+    ...DEFAULT_COUNTER_STATE,
+    ...counters,
+    extraCounters: Array.isArray(counters?.extraCounters) ? counters.extraCounters : [],
+    panels: Array.isArray(counters?.panels) ? counters.panels : undefined,
+  };
+}
+
+function normalizeProject(project: PatternProject): PatternProject {
+  return {
+    ...project,
+    cursor: normalizeCursor(project.cursor),
+    counters: normalizeCounters(project.counters),
+    notes: Array.isArray(project.notes) ? project.notes : [],
+  };
+}
+
 function mergeSummaryWithCache(
   summary: ServerPatternSummary,
   cached: PatternProject | undefined
@@ -79,8 +109,8 @@ function mergeSummaryWithCache(
     fileData: cached?.fileData || new ArrayBuffer(0),
     pageCount: summary.pageCount,
     currentPage: useCachedState ? cached.currentPage : summary.currentPage,
-    cursor: useCachedState ? cached.cursor : summary.cursor,
-    counters: useCachedState ? cached.counters : summary.counters,
+    cursor: normalizeCursor(useCachedState ? cached.cursor : summary.cursor),
+    counters: normalizeCounters(useCachedState ? cached.counters : summary.counters),
     notes: useCachedState ? cached.notes : summary.notes,
     updatedAt: useCachedState ? cached.updatedAt : summary.updatedAt,
     isSample: summary.isSample,
@@ -97,6 +127,7 @@ export default function App() {
   const [routePath, setRoutePath] = useState<string>(() => window.location.pathname);
   const [projects, setProjects] = useState<PatternProject[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string>('');
+  const [panelBinaries, setPanelBinaries] = useState<Record<string, ArrayBuffer>>({});
   const [isInitializing, setIsInitializing] = useState(true);
   const [isLoadingFile, setIsLoadingFile] = useState(false);
   const [dirtyRevision, setDirtyRevision] = useState(0);
@@ -104,8 +135,11 @@ export default function App() {
   const [rightRailMode, setRightRailMode] = useState<RightRailMode>('split');
   const [mobileSheet, setMobileSheet] = useState<MobileSheet>('none');
   const [isLibraryOpen, setIsLibraryOpen] = useState(false);
+  const [isCreateProjectOpen, setIsCreateProjectOpen] = useState(false);
+  const [isTutorialOpen, setIsTutorialOpen] = useState(false);
   const [isAccountOpen, setIsAccountOpen] = useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
+  const [isCalibratingBox, setIsCalibratingBox] = useState(false);
   const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState(false);
   const [toast, setToast] = useState<{ message: string; tone: 'info' | 'error' } | null>(null);
@@ -115,6 +149,21 @@ export default function App() {
   const currentUserRef = useRef<AuthUser | null>(null);
 
   const activeProject = projects.find((p) => p.id === activeProjectId) || projects[0] || null;
+
+  const mergedPanelBinaries = useMemo(() => {
+    const map: Record<string, ArrayBuffer> = { ...panelBinaries };
+    for (const proj of projects) {
+      if (proj.sourceType !== 'composite' && proj.fileData.byteLength > 0) {
+        map[proj.id] = proj.fileData;
+      }
+    }
+    return map;
+  }, [panelBinaries, projects]);
+
+  const availableSinglePatterns = useMemo(
+    () => projects.filter((p) => p.sourceType !== 'composite'),
+    [projects]
+  );
 
   const { syncStatus, hasUnsavedChanges, syncPendingNow, markSynced, markOffline } =
     useAutoSavePattern({
@@ -172,8 +221,44 @@ export default function App() {
     }, 3600);
   }, []);
 
+  const ensureCompositePanelBinaries = useCallback(
+    async (
+      project: PatternProject,
+      knownBinaries: Record<string, ArrayBuffer>
+    ): Promise<Record<string, ArrayBuffer>> => {
+      if (project.sourceType !== 'composite' || !project.counters.panels?.length) {
+        return knownBinaries;
+      }
+      const uniqueIds = Array.from(new Set(project.counters.panels.map((p) => p.patternId)));
+      const missingIds = uniqueIds.filter((id) => !knownBinaries[id] || knownBinaries[id].byteLength === 0);
+      if (missingIds.length === 0) {
+        return knownBinaries;
+      }
+      const fetchedEntries: Record<string, ArrayBuffer> = {};
+      await Promise.all(
+        missingIds.map(async (panelPatternId) => {
+          try {
+            const buf = await fetchPatternBinary(panelPatternId, project.id);
+            fetchedEntries[panelPatternId] = buf;
+          } catch {
+            // Leave missing so individual panel UI can show unavailable state cleanly
+          }
+        })
+      );
+      if (Object.keys(fetchedEntries).length > 0) {
+        setPanelBinaries((prev) => ({ ...prev, ...fetchedEntries }));
+      }
+      return { ...knownBinaries, ...fetchedEntries };
+    },
+    []
+  );
+
   const ensureBinaryLoaded = useCallback(
     async (userId: string, project: PatternProject): Promise<PatternProject> => {
+      if (project.sourceType === 'composite') {
+        await ensureCompositePanelBinaries(project, mergedPanelBinaries);
+        return project;
+      }
       if (project.fileData && project.fileData.byteLength > 0) {
         return project;
       }
@@ -188,14 +273,20 @@ export default function App() {
         setIsLoadingFile(false);
       }
     },
-    []
+    [ensureCompositePanelBinaries, mergedPanelBinaries]
   );
+
+  // Hydrate missing constituent binaries whenever a composite project is active or gains new panels
+  useEffect(() => {
+    if (!activeProject || activeProject.sourceType !== 'composite') return;
+    void ensureCompositePanelBinaries(activeProject, mergedPanelBinaries);
+  }, [activeProject, mergedPanelBinaries, ensureCompositePanelBinaries]);
 
   const loadUserWorkspace = useCallback(
     async (user: AuthUser) => {
       setIsInitializing(true);
       try {
-        const cachedList = await getCachedProjectsForUser(user.id);
+        const cachedList = (await getCachedProjectsForUser(user.id)).map(normalizeProject);
         const cachedMap = new Map(cachedList.map((p) => [p.id, p]));
 
         let mergedProjects: PatternProject[] = [];
@@ -272,7 +363,15 @@ export default function App() {
         if (chosen) {
           setActiveProjectId(chosen.id);
           setStoredActiveProjectId(user.id, chosen.id);
-          if (chosen.fileData.byteLength === 0) {
+          if (chosen.sourceType === 'composite') {
+            const initialBinaries: Record<string, ArrayBuffer> = {};
+            for (const proj of mergedProjects) {
+              if (proj.sourceType !== 'composite' && proj.fileData.byteLength > 0) {
+                initialBinaries[proj.id] = proj.fileData;
+              }
+            }
+            await ensureCompositePanelBinaries(chosen, initialBinaries);
+          } else if (chosen.fileData.byteLength === 0) {
             await ensureBinaryLoaded(user.id, chosen);
           }
         }
@@ -282,7 +381,7 @@ export default function App() {
         setIsInitializing(false);
       }
     },
-    [ensureBinaryLoaded, markOffline, markSynced, showToast]
+    [ensureBinaryLoaded, ensureCompositePanelBinaries, markOffline, markSynced, showToast]
   );
 
   // Initial session check on mount
@@ -365,19 +464,29 @@ export default function App() {
     setActiveProjectId(id);
     setStoredActiveProjectId(user.id, id);
     setActiveNoteId(null);
+    setIsCalibratingBox(false);
 
     setActivePatternOnServer(id).catch(() => {});
     const target = projects.find((p) => p.id === id);
-    if (target && target.fileData.byteLength === 0) {
-      ensureBinaryLoaded(user.id, target).catch((err) => {
-        showToast(err instanceof Error ? err.message : 'Unable to load pattern file.', 'error');
-      });
+    if (target) {
+      if (target.sourceType === 'composite') {
+        ensureCompositePanelBinaries(target, mergedPanelBinaries).catch(() => {});
+      } else if (target.fileData.byteLength === 0) {
+        ensureBinaryLoaded(user.id, target).catch((err) => {
+          showToast(err instanceof Error ? err.message : 'Unable to load pattern file.', 'error');
+        });
+      }
     }
   };
 
-  const handleUploadFile = async (file: File) => {
+  const uploadSinglePatternFile = async (
+    file: File,
+    activateAfterUpload = true
+  ): Promise<PatternProject> => {
     const user = currentUserRef.current;
-    if (!user) return;
+    if (!user) {
+      throw new Error('You must be signed in to upload patterns.');
+    }
 
     const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
     const isImage =
@@ -422,11 +531,67 @@ export default function App() {
 
     await cacheProjectForUser(user.id, newProject);
     setProjects((prev) => [newProject, ...prev]);
+    if (activateAfterUpload) {
+      setActiveProjectId(newProject.id);
+      setStoredActiveProjectId(user.id, newProject.id);
+      setActiveNoteId(null);
+      setIsCalibratingBox(false);
+    }
+    markSynced();
+    return newProject;
+  };
+
+  const handleUploadFile = async (file: File) => {
+    const uploaded = await uploadSinglePatternFile(file, true);
+    showToast(`Saved "${uploaded.name}" to your library.`);
+  };
+
+  const handleCreateCompositeProject = async (
+    name: string,
+    panels: CompositePanelLayout[]
+  ) => {
+    const user = currentUserRef.current;
+    if (!user) return;
+    const initialCursor: CursorState = {
+      ...DEFAULT_CURSOR_STATE,
+      xPercent: 50,
+      yPercent: 50,
+      rowDirection: 'bottom-up',
+    };
+    const initialCounters: CounterState = {
+      ...DEFAULT_COUNTER_STATE,
+      rowCount: 1,
+      stitchCount: 1,
+      panels,
+    };
+
+    const serverMeta = await uploadPatternToServer({
+      name,
+      sourceType: 'composite',
+      mimeType: 'application/vnd.rowline-composite',
+      pageCount: 1,
+      currentPage: 1,
+      cursor: initialCursor,
+      counters: initialCounters,
+      notes: [],
+    });
+
+    const newProject: PatternProject = {
+      ...mergeSummaryWithCache(serverMeta, undefined),
+      fileData: new ArrayBuffer(0),
+    };
+
+    await cacheProjectForUser(user.id, newProject);
+    setProjects((prev) => [newProject, ...prev]);
     setActiveProjectId(newProject.id);
     setStoredActiveProjectId(user.id, newProject.id);
     setActiveNoteId(null);
+    setIsCalibratingBox(false);
+    setIsCreateProjectOpen(false);
+    setIsLibraryOpen(false);
     markSynced();
-    showToast(`Saved "${cleanName}" to your library.`);
+    await ensureCompositePanelBinaries(newProject, mergedPanelBinaries);
+    showToast(`Created side-by-side project "${name}".`);
   };
 
   const handleDeleteProject = async (id: string) => {
@@ -441,7 +606,9 @@ export default function App() {
         setActiveProjectId(nextId);
         setStoredActiveProjectId(user.id, nextId);
         setActivePatternOnServer(nextId).catch(() => {});
-        if (remaining[0].fileData.byteLength === 0) {
+        if (remaining[0].sourceType === 'composite') {
+          ensureCompositePanelBinaries(remaining[0], mergedPanelBinaries).catch(() => {});
+        } else if (remaining[0].fileData.byteLength === 0) {
           ensureBinaryLoaded(user.id, remaining[0]).catch(() => {});
         }
       }
@@ -477,10 +644,13 @@ export default function App() {
     await logoutAccount();
     setCurrentUser(null);
     setProjects([]);
+    setPanelBinaries({});
     setActiveProjectId('');
     setActiveNoteId(null);
+    setIsCalibratingBox(false);
     setIsAccountOpen(false);
     setIsLibraryOpen(false);
+    setIsCreateProjectOpen(false);
     if (window.location.pathname !== '/') {
       window.history.replaceState({}, '', '/');
       setRoutePath('/');
@@ -644,6 +814,16 @@ export default function App() {
     [updateActiveProject]
   );
 
+  const handleUpdatePanels = useCallback(
+    (panels: CompositePanelLayout[]) => {
+      updateActiveProject((proj) => ({
+        ...proj,
+        counters: { ...proj.counters, panels },
+      }));
+    },
+    [updateActiveProject]
+  );
+
   const handleExportPdf = () => {
     if (!activeProject || isExporting) return;
     setIsExportModalOpen(true);
@@ -653,13 +833,23 @@ export default function App() {
     if (!activeProject || isExporting) return;
     setIsExporting(true);
     try {
-      const target =
-        activeProject.fileData.byteLength > 0 || !currentUser
-          ? activeProject
-          : await ensureBinaryLoaded(currentUser.id, activeProject);
-      const savedName = await exportAnnotatedPdf(target, fileName);
-      setIsExportModalOpen(false);
-      showToast(`Saved ${savedName} with side margin notes.`);
+      if (activeProject.sourceType === 'composite') {
+        const loadedBins = await ensureCompositePanelBinaries(
+          activeProject,
+          mergedPanelBinaries
+        );
+        const savedName = await exportAnnotatedPdf(activeProject, fileName, loadedBins);
+        setIsExportModalOpen(false);
+        showToast(`Saved ${savedName} with side margin notes.`);
+      } else {
+        const target =
+          activeProject.fileData.byteLength > 0 || !currentUser
+            ? activeProject
+            : await ensureBinaryLoaded(currentUser.id, activeProject);
+        const savedName = await exportAnnotatedPdf(target, fileName);
+        setIsExportModalOpen(false);
+        showToast(`Saved ${savedName} with side margin notes.`);
+      }
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'PDF export failed.', 'error');
     } finally {
@@ -774,22 +964,22 @@ export default function App() {
       />
 
       {/* Top Navigation Bar — 3-Zone Contract */}
-      <header className="h-12 sm:h-14 px-3 sm:px-6 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-4 sm:gap-8 shrink-0">
+      <header className="h-12 sm:h-14 px-2.5 sm:px-6 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-2 sm:gap-6 shrink-0">
         {/* Zone 1: Single-line brand wordmark */}
         <a
           href="/"
           onClick={(e) => e.preventDefault()}
-          className="text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0"
+          className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0"
         >
           Rowline
         </a>
 
         {/* Zone 2: Clean single-line workspace links */}
-        <nav aria-label="Workspace actions" className="flex items-center gap-3 sm:gap-6 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 min-w-0">
+        <nav aria-label="Workspace actions" className="flex items-center gap-2 sm:gap-5 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 min-w-0">
           <button
             type="button"
             onClick={() => setIsLibraryOpen(true)}
-            className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer max-w-[120px] sm:max-w-[220px]"
+            className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer max-w-[92px] sm:max-w-[200px]"
             title={`Switch pattern (${activeProject.name})`}
           >
             <FolderOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
@@ -807,12 +997,33 @@ export default function App() {
 
           <button
             type="button"
+            onClick={() => setIsCreateProjectOpen(true)}
+            title="Create side-by-side multi-pattern project"
+            className="hidden md:inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Columns2 className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Side-by-Side</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setIsTutorialOpen(true)}
+            title="Open Rowline user guide"
+            aria-label="Open Rowline tutorial"
+            className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+            <span className="hidden sm:inline">Tutorial</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
             aria-label={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
             className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer"
           >
             {theme === 'light' ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
-            <span className="hidden md:inline">{theme === 'light' ? 'Low Light' : 'Daylight'}</span>
+            <span className="hidden lg:inline">{theme === 'light' ? 'Low Light' : 'Daylight'}</span>
           </button>
 
           {currentUser.role === 'admin' && (
@@ -830,7 +1041,7 @@ export default function App() {
             type="button"
             onClick={() => setIsAccountOpen(true)}
             title={`Account settings for @${currentUser.username}`}
-            className="hidden md:inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer"
+            className="hidden lg:inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <User className="w-3.5 h-3.5" aria-hidden="true" />
             <span>@{currentUser.username}</span>
@@ -838,25 +1049,27 @@ export default function App() {
         </nav>
 
         {/* Zone 3: Install App + Primary Export CTA */}
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <PWAInstallButton />
           <button
             type="button"
             onClick={handleExportPdf}
             disabled={isExporting}
-            className="inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[40px] px-3 sm:px-4 py-1.5 rounded-lg bg-[#0F5C6E] hover:bg-[#0D4B59] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[40px] px-2.5 sm:px-4 py-1.5 rounded-lg bg-[#0F5C6E] hover:bg-[#0D4B59] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
           >
             <FileDown className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>{isExporting ? 'Exporting...' : 'Export PDF'}</span>
+            <span className="hidden sm:inline">{isExporting ? 'Exporting...' : 'Export PDF'}</span>
+            <span className="sm:hidden">{isExporting ? '...' : 'PDF'}</span>
           </button>
         </div>
       </header>
 
-      {/* Main Split Workspace */}
-      <main className="flex-1 flex flex-col lg:flex-row min-h-0 overflow-hidden">
+      {/* Main Split Workspace — desktop split kept down to 400px viewport width */}
+      <main className="flex-1 flex flex-col min-[400px]:flex-row min-h-0 overflow-hidden">
         {/* Pattern Document Stage */}
         <div className="flex-1 min-w-0 min-h-0 flex flex-col relative">
-          {isLoadingFile || activeProject.fileData.byteLength === 0 ? (
+          {activeProject.sourceType !== 'composite' &&
+          (isLoadingFile || activeProject.fileData.byteLength === 0) ? (
             <div className="flex-1 flex items-center justify-center bg-slate-100/80 dark:bg-slate-950 text-sm text-slate-600 dark:text-slate-400">
               Loading pattern file...
             </div>
@@ -873,12 +1086,18 @@ export default function App() {
               stitchCount={activeProject.counters.stitchCount}
               notes={activeProject.notes}
               activeNoteId={activeNoteId}
+              panels={activeProject.counters.panels}
+              panelBinaries={mergedPanelBinaries}
+              availableSinglePatterns={availableSinglePatterns}
+              isCalibratingBox={isCalibratingBox}
+              onCalibratingBoxChange={setIsCalibratingBox}
+              onUpdatePanels={handleUpdatePanels}
               onPageCountDetected={handlePageCountDetected}
               onPageChange={handlePageChange}
               onCursorChange={handleCursorChange}
               onSelectNote={(note) => {
                 handleJumpToNote(note);
-                if (window.innerWidth < 1024) {
+                if (window.innerWidth < 400) {
                   setMobileSheet('notes');
                 } else if (rightRailMode === 'counters') {
                   setRightRailMode('split');
@@ -888,25 +1107,26 @@ export default function App() {
           )}
         </div>
 
-        {/* Desktop Side Rail: Stitch/Row Counters + Margin Notes */}
-        <aside className="hidden lg:flex lg:flex-col w-[380px] xl:w-[416px] shrink-0 border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 min-h-0">
-          <div className="px-4 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 bg-slate-50/70 dark:bg-slate-900">
+        {/* Desktop Side Rail (>= 400px): Stitch/Row Counters + Margin Notes */}
+        <aside className="hidden min-[400px]:flex min-[400px]:flex-col w-[196px] sm:w-[272px] md:w-[330px] lg:w-[380px] xl:w-[416px] shrink-0 border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 min-h-0">
+          <div className="px-2 sm:px-4 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 bg-slate-50/70 dark:bg-slate-900">
             <div className="grid grid-cols-3 w-full rounded-lg bg-slate-200/70 dark:bg-slate-800 p-0.5">
               <button
                 type="button"
                 onClick={() => setRightRailMode('split')}
-                className={`py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                className={`py-1.5 text-[11px] sm:text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                   rightRailMode === 'split'
                     ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
                     : 'text-slate-600 dark:text-slate-400'
                 }`}
               >
-                Split View
+                <span className="sm:hidden">Split</span>
+                <span className="hidden sm:inline">Split View</span>
               </button>
               <button
                 type="button"
                 onClick={() => setRightRailMode('counters')}
-                className={`py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                className={`py-1.5 text-[11px] sm:text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                   rightRailMode === 'counters'
                     ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
                     : 'text-slate-600 dark:text-slate-400'
@@ -917,7 +1137,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setRightRailMode('notes')}
-                className={`py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                className={`py-1.5 text-[11px] sm:text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                   rightRailMode === 'notes'
                     ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
                     : 'text-slate-600 dark:text-slate-400'
@@ -928,15 +1148,15 @@ export default function App() {
             </div>
           </div>
 
-          <div className="px-4 py-1.5 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between text-[11px] font-mono-tabular text-slate-400 dark:text-slate-500">
-            <span>@{currentUser.username}</span>
-            <span>
+          <div className="px-2.5 sm:px-4 py-1.5 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between text-[11px] font-mono-tabular text-slate-400 dark:text-slate-500">
+            <span className="truncate">@{currentUser.username}</span>
+            <span className="shrink-0">
               {syncStatus === 'pending'
                 ? 'Auto-saving...'
                 : syncStatus === 'saving'
                 ? 'Syncing...'
                 : syncStatus === 'offline'
-                ? 'Offline · Saved locally'
+                ? 'Offline'
                 : 'Synced'}
             </span>
           </div>
@@ -947,12 +1167,14 @@ export default function App() {
                 className={
                   rightRailMode === 'counters'
                     ? 'flex-1 overflow-y-auto'
-                    : 'shrink-0 border-b border-slate-200 dark:border-slate-800 max-h-[52%] overflow-y-auto'
+                    : 'shrink-0 border-b border-slate-200 dark:border-slate-800 max-h-[54%] overflow-y-auto'
                 }
               >
                 <CounterPanel
                   counters={activeProject.counters}
                   cursor={activeProject.cursor}
+                  isCalibratingBox={isCalibratingBox}
+                  onStartBoxCalibration={() => setIsCalibratingBox((v) => !v)}
                   onStepRow={handleStepRow}
                   onStepStitch={handleStepStitch}
                   onCountersChange={handleCountersChange}
@@ -986,8 +1208,8 @@ export default function App() {
         </aside>
       </main>
 
-      {/* Mobile Compact Thumb Zone Bar */}
-      <div className="lg:hidden h-16 px-2.5 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md flex items-center justify-between gap-2 shrink-0 pb-safe">
+      {/* Mobile Compact Thumb Zone Bar (< 400px) */}
+      <div className="min-[400px]:hidden h-16 px-2.5 border-t border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md flex items-center justify-between gap-2 shrink-0 pb-safe">
         <div className="flex items-center gap-1.5">
           <button
             type="button"
@@ -1061,10 +1283,10 @@ export default function App() {
         </div>
       </div>
 
-      {/* Mobile Slide-Up Bottom Sheet */}
+      {/* Mobile Slide-Up Bottom Sheet (< 400px) */}
       {mobileSheet !== 'none' && (
         <div
-          className="lg:hidden fixed inset-0 z-40 flex items-end bg-slate-950/50 backdrop-blur-xs"
+          className="min-[400px]:hidden fixed inset-0 z-40 flex items-end bg-slate-950/50 backdrop-blur-xs"
           onClick={() => setMobileSheet('none')}
         >
           <div
@@ -1115,6 +1337,11 @@ export default function App() {
                 <CounterPanel
                   counters={activeProject.counters}
                   cursor={activeProject.cursor}
+                  isCalibratingBox={isCalibratingBox}
+                  onStartBoxCalibration={() => {
+                    setIsCalibratingBox((v) => !v);
+                    setMobileSheet('none');
+                  }}
                   onStepRow={handleStepRow}
                   onStepStitch={handleStepStitch}
                   onCountersChange={handleCountersChange}
@@ -1156,12 +1383,31 @@ export default function App() {
         onClose={() => setIsLibraryOpen(false)}
         onSelectProject={handleSelectProject}
         onUploadFile={handleUploadFile}
+        onOpenCreateComposite={() => {
+          setIsLibraryOpen(false);
+          setIsCreateProjectOpen(true);
+        }}
         onDeleteProject={handleDeleteProject}
         onRenameProject={handleRenameProject}
         onUpdateSharing={handleUpdateSharing}
         onOpenAccount={() => setIsAccountOpen(true)}
         onOpenAdmin={() => void navigateTo('/admin')}
         onLogout={handleLogout}
+      />
+
+      {/* Side-by-Side Multi-Pattern Project Builder */}
+      <CreateProjectModal
+        isOpen={isCreateProjectOpen}
+        patterns={projects}
+        onClose={() => setIsCreateProjectOpen(false)}
+        onUploadSinglePattern={(file) => uploadSinglePatternFile(file, false)}
+        onCreateCompositeProject={handleCreateCompositeProject}
+      />
+
+      {/* Interactive Tutorial / User Guide */}
+      <TutorialModal
+        isOpen={isTutorialOpen}
+        onClose={() => setIsTutorialOpen(false)}
       />
 
       {/* Account & Password Settings Modal */}

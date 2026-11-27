@@ -226,8 +226,12 @@ export async function fetchServerPatterns(): Promise<{
   }>('/api/patterns');
 }
 
-export async function fetchPatternBinary(patternId: string): Promise<ArrayBuffer> {
-  const res = await fetch(`/api/patterns/${encodeURIComponent(patternId)}/file`, {
+export async function fetchPatternBinary(
+  patternId: string,
+  viaProjectId?: string
+): Promise<ArrayBuffer> {
+  const qs = viaProjectId ? `?viaProjectId=${encodeURIComponent(viaProjectId)}` : '';
+  const res = await fetch(`/api/patterns/${encodeURIComponent(patternId)}/file${qs}`, {
     credentials: 'include',
     headers: { 'X-Requested-With': 'Rowline' },
   });
@@ -243,7 +247,7 @@ export async function uploadPatternToServer(payload: {
   sourceType: PatternSourceType;
   mimeType: string;
   pageCount: number;
-  fileData: ArrayBuffer;
+  fileData?: ArrayBuffer;
   currentPage: number;
   cursor: CursorState;
   counters: CounterState;
@@ -258,7 +262,7 @@ export async function uploadPatternToServer(payload: {
       sourceType: payload.sourceType,
       mimeType: payload.mimeType,
       pageCount: payload.pageCount,
-      fileDataBase64: arrayBufferToBase64(payload.fileData),
+      fileDataBase64: payload.fileData ? arrayBufferToBase64(payload.fileData) : '',
       currentPage: payload.currentPage,
       cursor: payload.cursor,
       counters: payload.counters,

@@ -5,15 +5,19 @@ import http from 'http';
 import path from 'path';
 import type { NextFunction, Request, Response } from 'express';
 import type {
+  CompositePanelLayout,
   CounterState,
   CursorColor,
   CursorState,
+  ExtraCounterColor,
+  ExtraCounterItem,
   PatternNote,
   RowDirection,
   UserRole,
 } from './src/types/pattern.ts';
 import {
   adminUpdateUser,
+  canAccessViaCompositeProject,
   claimInitialAdminForUser,
   createPatternWithState,
   createUser,
@@ -53,9 +57,11 @@ const DEFAULT_CURSOR: CursorState = {
   showHorizontal: true,
   showVertical: true,
   locked: false,
+  tuningLocked: false,
   stepYPercent: 3.1,
   stepXPercent: 4.0,
   bandHeightPercent: 2.6,
+  bandWidthPercent: 2.4,
   linkRowToCursor: true,
   linkStitchToCursor: false,
   rowDirection: 'bottom-up',
@@ -70,6 +76,7 @@ const DEFAULT_COUNTERS: CounterState = {
   repeatCount: 1,
   repeatLabel: 'Cable Repeat',
   repeatTarget: 8,
+  extraCounters: [],
 };
 
 interface AuthedRequest extends Request {
@@ -227,9 +234,16 @@ function sanitizeCursor(raw: unknown, fallback: CursorState): CursorState {
     showHorizontal: typeof src.showHorizontal === 'boolean' ? src.showHorizontal : fallback.showHorizontal,
     showVertical: typeof src.showVertical === 'boolean' ? src.showVertical : fallback.showVertical,
     locked: typeof src.locked === 'boolean' ? src.locked : fallback.locked,
-    stepYPercent: clampNum(src.stepYPercent, 0.2, 25, fallback.stepYPercent),
-    stepXPercent: clampNum(src.stepXPercent, 0.2, 25, fallback.stepXPercent),
-    bandHeightPercent: clampNum(src.bandHeightPercent, 0.5, 15, fallback.bandHeightPercent),
+    tuningLocked: typeof src.tuningLocked === 'boolean' ? src.tuningLocked : (fallback.tuningLocked ?? false),
+    stepYPercent: clampNum(src.stepYPercent, 0.1, 50, fallback.stepYPercent),
+    stepXPercent: clampNum(src.stepXPercent, 0.1, 50, fallback.stepXPercent),
+    bandHeightPercent: clampNum(src.bandHeightPercent, 0.2, 25, fallback.bandHeightPercent),
+    bandWidthPercent: clampNum(
+      src.bandWidthPercent,
+      0.2,
+      25,
+      fallback.bandWidthPercent ?? DEFAULT_CURSOR.bandWidthPercent
+    ),
     linkRowToCursor: typeof src.linkRowToCursor === 'boolean' ? src.linkRowToCursor : fallback.linkRowToCursor,
     linkStitchToCursor:
       typeof src.linkStitchToCursor === 'boolean' ? src.linkStitchToCursor : fallback.linkStitchToCursor,
@@ -240,8 +254,56 @@ function sanitizeCursor(raw: unknown, fallback: CursorState): CursorState {
   };
 }
 
+function sanitizeExtraCounters(raw: unknown, fallback: ExtraCounterItem[]): ExtraCounterItem[] {
+  if (!Array.isArray(raw)) return fallback;
+  const validColors: ExtraCounterColor[] = ['teal', 'amber', 'sky', 'rose', 'violet', 'emerald'];
+  const out: ExtraCounterItem[] = [];
+  for (const item of raw.slice(0, 3)) {
+    if (!item || typeof item !== 'object') continue;
+    const ec = item as Partial<ExtraCounterItem>;
+    out.push({
+      id: typeof ec.id === 'string' && ec.id.length > 0 && ec.id.length <= 80 ? ec.id : crypto.randomUUID(),
+      label: typeof ec.label === 'string' ? ec.label.trim().slice(0, 48) || 'Counter' : 'Counter',
+      description: typeof ec.description === 'string' ? ec.description.trim().slice(0, 160) : '',
+      count: Math.round(clampNum(ec.count, 0, 100000, 0)),
+      target:
+        ec.target === null
+          ? null
+          : typeof ec.target === 'number' && Number.isFinite(ec.target)
+          ? Math.round(clampNum(ec.target, 1, 100000, 1))
+          : null,
+      color: validColors.includes(ec.color as ExtraCounterColor) ? (ec.color as ExtraCounterColor) : 'teal',
+    });
+  }
+  return out;
+}
+
+function sanitizePanels(raw: unknown, fallback?: CompositePanelLayout[]): CompositePanelLayout[] | undefined {
+  if (raw === undefined) return fallback;
+  if (!Array.isArray(raw)) return fallback;
+  const out: CompositePanelLayout[] = [];
+  for (const item of raw.slice(0, 12)) {
+    if (!item || typeof item !== 'object') continue;
+    const p = item as Partial<CompositePanelLayout>;
+    if (typeof p.patternId !== 'string' || !/^[a-zA-Z0-9_-]{4,80}$/.test(p.patternId)) continue;
+    out.push({
+      id: typeof p.id === 'string' && p.id.length > 0 && p.id.length <= 80 ? p.id : crypto.randomUUID(),
+      patternId: p.patternId,
+      patternName: typeof p.patternName === 'string' ? p.patternName.trim().slice(0, 120) || 'Pattern' : 'Pattern',
+      sourceType: p.sourceType === 'pdf' ? 'pdf' : 'image',
+      mimeType: typeof p.mimeType === 'string' ? p.mimeType.trim().slice(0, 120) : 'image/png',
+      pageNumber: Math.round(clampNum(p.pageNumber, 1, 2000, 1)),
+      x: Number(clampNum(p.x, 0, 10000, 0).toFixed(1)),
+      y: Number(clampNum(p.y, 0, 10000, 0).toFixed(1)),
+      width: Number(clampNum(p.width, 80, 4000, 420).toFixed(1)),
+    });
+  }
+  return out;
+}
+
 function sanitizeCounters(raw: unknown, fallback: CounterState): CounterState {
   const src = raw && typeof raw === 'object' ? (raw as Partial<CounterState>) : {};
+  const panels = sanitizePanels(src.panels, fallback.panels);
   return {
     rowCount: Math.round(clampNum(src.rowCount, 0, 100000, fallback.rowCount)),
     targetRows:
@@ -268,6 +330,8 @@ function sanitizeCounters(raw: unknown, fallback: CounterState): CounterState {
         : typeof src.repeatTarget === 'number' && Number.isFinite(src.repeatTarget)
         ? Math.round(clampNum(src.repeatTarget, 1, 100000, 1))
         : fallback.repeatTarget,
+    extraCounters: sanitizeExtraCounters(src.extraCounters, fallback.extraCounters || []),
+    ...(panels !== undefined ? { panels } : {}),
   };
 }
 
@@ -887,7 +951,12 @@ async function createApp() {
 
       const patterns = rows
         .map(({ pattern: p, ownerUsername, sharedWithUsernames, state: savedState }) => {
-          const state = savedState || defaultStateForUser(currentUser.id, p);
+          const rawState = savedState || defaultStateForUser(currentUser.id, p);
+          const state = {
+            ...rawState,
+            cursor: sanitizeCursor(rawState.cursor, DEFAULT_CURSOR),
+            counters: sanitizeCounters(rawState.counters, DEFAULT_COUNTERS),
+          };
           return {
             id: p.id,
             name: p.name,
@@ -924,11 +993,14 @@ async function createApp() {
       const sourceType =
         req.body?.sourceType === 'pdf'
           ? 'pdf'
+          : req.body?.sourceType === 'composite'
+          ? 'composite'
           : req.body?.sourceType === 'image'
           ? 'image'
           : null;
       const allowedMimes = new Set([
         'application/pdf',
+        'application/json',
         'image/png',
         'image/jpeg',
         'image/webp',
@@ -941,17 +1013,19 @@ async function createApp() {
         ? rawMime
         : sourceType === 'pdf'
         ? 'application/pdf'
+        : sourceType === 'composite'
+        ? 'application/json'
         : 'image/png';
       const fileDataBase64 =
         typeof req.body?.fileDataBase64 === 'string' ? req.body.fileDataBase64 : '';
 
-      if (!name || !sourceType || !fileDataBase64) {
+      if (!name || !sourceType || (sourceType !== 'composite' && !fileDataBase64)) {
         res.status(400).json({ error: 'Pattern name, type, and file data are required.' });
         return;
       }
 
-      const fileBuf = Buffer.from(fileDataBase64, 'base64');
-      if (fileBuf.length === 0 || fileBuf.length > MAX_UPLOAD_BYTES) {
+      const fileBuf = fileDataBase64 ? Buffer.from(fileDataBase64, 'base64') : Buffer.alloc(0);
+      if (sourceType !== 'composite' && (fileBuf.length === 0 || fileBuf.length > MAX_UPLOAD_BYTES)) {
         res.status(400).json({ error: 'Pattern file must be between 1 byte and 25 MB.' });
         return;
       }
@@ -989,10 +1063,27 @@ async function createApp() {
           ...DEFAULT_COUNTERS,
           targetRows: null,
           targetStitches: null,
+          extraCounters: [],
+          ...(sourceType === 'composite' ? { panels: [] } : {}),
         }),
         notes: sanitizeNotes(req.body?.notes),
         updatedAt: now,
       };
+
+      if (sourceType === 'composite') {
+        const panelList = initialState.counters.panels || [];
+        if (panelList.length === 0) {
+          res.status(400).json({ error: 'Multi-pattern project must include at least one pattern.' });
+          return;
+        }
+        for (const panel of panelList) {
+          const panelAccess = await getAccessiblePatternForUser(panel.patternId, currentUser.id);
+          if (!panelAccess || panelAccess.pattern.sourceType === 'composite') {
+            res.status(403).json({ error: 'One or more selected patterns are unavailable.' });
+            return;
+          }
+        }
+      }
 
       await createPatternWithState(meta, fileBuf, initialState);
 
@@ -1024,8 +1115,24 @@ async function createApp() {
     asyncRoute(async (req: AuthedRequest, res) => {
       const currentUser = req.authUser!;
       const patternId = String(req.params.id || '');
-      const accessible = await getAccessiblePatternForUser(patternId, currentUser.id);
-      if (!accessible) {
+      const viaProjectId =
+        typeof req.query.viaProjectId === 'string' ? req.query.viaProjectId : '';
+
+      let accessible = await getAccessiblePatternForUser(patternId, currentUser.id);
+      let resolvedMeta = accessible?.pattern ?? null;
+
+      if (!resolvedMeta && viaProjectId) {
+        const allowedViaProject = await canAccessViaCompositeProject(
+          patternId,
+          viaProjectId,
+          currentUser.id
+        );
+        if (allowedViaProject) {
+          resolvedMeta = await getPatternMetaById(patternId);
+        }
+      }
+
+      if (!resolvedMeta) {
         res.status(404).json({ error: 'Pattern not found' });
         return;
       }
@@ -1034,7 +1141,7 @@ async function createApp() {
         res.status(404).json({ error: 'Pattern binary missing' });
         return;
       }
-      res.setHeader('Content-Type', accessible.pattern.mimeType || 'application/octet-stream');
+      res.setHeader('Content-Type', resolvedMeta.mimeType || 'application/octet-stream');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
       res.setHeader('Cache-Control', 'private, max-age=86400');

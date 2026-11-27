@@ -4,17 +4,30 @@ import {
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  Grid,
   Link2,
+  Lock,
   Minus,
   Plus,
   RotateCcw,
   SlidersHorizontal,
+  Trash2,
+  Unlock,
 } from 'lucide-react';
-import { CounterState, CursorColor, CursorState } from '../types/pattern';
+import {
+  CounterState,
+  CursorColor,
+  CursorState,
+  ExtraCounterColor,
+  ExtraCounterItem,
+} from '../types/pattern';
+import { ConfirmModal } from './ConfirmModal';
 
 interface CounterPanelProps {
   counters: CounterState;
   cursor: CursorState;
+  isCalibratingBox: boolean;
+  onStartBoxCalibration: () => void;
   onStepRow: (delta: number) => void;
   onStepStitch: (delta: number) => void;
   onCountersChange: (patch: Partial<CounterState>) => void;
@@ -29,9 +42,88 @@ const COLOR_SWATCHES: Array<{ id: CursorColor; label: string; dotClass: string }
   { id: 'rose', label: 'Rose', dotClass: 'bg-rose-500' },
 ];
 
+const EXTRA_COUNTER_COLORS: Array<{
+  id: ExtraCounterColor;
+  label: string;
+  dotClass: string;
+  surfaceClass: string;
+  accentTextClass: string;
+  plusBtnClass: string;
+}> = [
+  {
+    id: 'teal',
+    label: 'Teal',
+    dotClass: 'bg-[#0F5C6E]',
+    surfaceClass: 'border-teal-200 dark:border-teal-900/60 bg-teal-50/40 dark:bg-teal-950/20',
+    accentTextClass: 'text-[#0F5C6E] dark:text-teal-300',
+    plusBtnClass: 'bg-[#0F5C6E] hover:bg-[#0D4B59] text-white',
+  },
+  {
+    id: 'amber',
+    label: 'Amber',
+    dotClass: 'bg-amber-500',
+    surfaceClass: 'border-amber-200 dark:border-amber-900/60 bg-amber-50/40 dark:bg-amber-950/20',
+    accentTextClass: 'text-amber-700 dark:text-amber-300',
+    plusBtnClass: 'bg-amber-600 hover:bg-amber-700 text-white',
+  },
+  {
+    id: 'sky',
+    label: 'Sky',
+    dotClass: 'bg-sky-500',
+    surfaceClass: 'border-sky-200 dark:border-sky-900/60 bg-sky-50/40 dark:bg-sky-950/20',
+    accentTextClass: 'text-sky-700 dark:text-sky-300',
+    plusBtnClass: 'bg-sky-600 hover:bg-sky-700 text-white',
+  },
+  {
+    id: 'rose',
+    label: 'Rose',
+    dotClass: 'bg-rose-500',
+    surfaceClass: 'border-rose-200 dark:border-rose-900/60 bg-rose-50/40 dark:bg-rose-950/20',
+    accentTextClass: 'text-rose-700 dark:text-rose-300',
+    plusBtnClass: 'bg-rose-600 hover:bg-rose-700 text-white',
+  },
+  {
+    id: 'violet',
+    label: 'Violet',
+    dotClass: 'bg-violet-500',
+    surfaceClass: 'border-violet-200 dark:border-violet-900/60 bg-violet-50/40 dark:bg-violet-950/20',
+    accentTextClass: 'text-violet-700 dark:text-violet-300',
+    plusBtnClass: 'bg-violet-600 hover:bg-violet-700 text-white',
+  },
+  {
+    id: 'emerald',
+    label: 'Emerald',
+    dotClass: 'bg-emerald-600',
+    surfaceClass: 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20',
+    accentTextClass: 'text-emerald-700 dark:text-emerald-300',
+    plusBtnClass: 'bg-emerald-600 hover:bg-emerald-700 text-white',
+  },
+];
+
+type PendingConfirm =
+  | { kind: 'reset-row' }
+  | { kind: 'reset-stitch' }
+  | { kind: 'reset-repeat' }
+  | { kind: 'reset-extra'; id: string; label: string; count: number }
+  | { kind: 'delete-extra'; id: string; label: string };
+
+function createCounterId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `ec-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function clampTunePercent(raw: number, min: number, max: number): number {
+  if (!Number.isFinite(raw)) return min;
+  return Math.max(min, Math.min(max, Number(raw.toFixed(2))));
+}
+
 export const CounterPanel: React.FC<CounterPanelProps> = ({
   counters,
   cursor,
+  isCalibratingBox,
+  onStartBoxCalibration,
   onStepRow,
   onStepStitch,
   onCountersChange,
@@ -39,24 +131,123 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
   onNudgeCursor,
 }) => {
   const [showCursorTuning, setShowCursorTuning] = useState(false);
+  const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
+
+  const extraCounters = counters.extraCounters || [];
+  const tuningLocked = Boolean(cursor.tuningLocked);
+  const bandWidthPercent = cursor.bandWidthPercent ?? 2.4;
 
   const rowProgress =
     counters.targetRows && counters.targetRows > 0
       ? Math.min(100, Math.round((counters.rowCount / counters.targetRows) * 100))
       : null;
 
+  const handleAddExtraCounter = () => {
+    if (extraCounters.length >= 3) return;
+    const defaultColors: ExtraCounterColor[] = ['teal', 'amber', 'violet'];
+    const used = new Set(extraCounters.map((c) => c.color));
+    const nextColor =
+      defaultColors.find((c) => !used.has(c)) ||
+      EXTRA_COUNTER_COLORS[extraCounters.length % EXTRA_COUNTER_COLORS.length].id;
+
+    const newItem: ExtraCounterItem = {
+      id: createCounterId(),
+      label: `Extra ${extraCounters.length + 1}`,
+      description: '',
+      count: 0,
+      target: null,
+      color: nextColor,
+    };
+    onCountersChange({ extraCounters: [...extraCounters, newItem] });
+  };
+
+  const updateExtraCounter = (id: string, patch: Partial<ExtraCounterItem>) => {
+    onCountersChange({
+      extraCounters: extraCounters.map((c) => (c.id === id ? { ...c, ...patch } : c)),
+    });
+  };
+
+  const removeExtraCounter = (id: string) => {
+    onCountersChange({
+      extraCounters: extraCounters.filter((c) => c.id !== id),
+    });
+  };
+
+  const executePendingConfirm = () => {
+    if (!pendingConfirm) return;
+    switch (pendingConfirm.kind) {
+      case 'reset-row':
+        onCountersChange({ rowCount: 1 });
+        break;
+      case 'reset-stitch':
+        onCountersChange({ stitchCount: 1 });
+        break;
+      case 'reset-repeat':
+        onCountersChange({ repeatCount: 1 });
+        break;
+      case 'reset-extra':
+        updateExtraCounter(pendingConfirm.id, { count: 0 });
+        break;
+      case 'delete-extra':
+        removeExtraCounter(pendingConfirm.id);
+        break;
+    }
+    setPendingConfirm(null);
+  };
+
+  const confirmCopy = (() => {
+    if (!pendingConfirm) return null;
+    switch (pendingConfirm.kind) {
+      case 'reset-row':
+        return {
+          title: 'Reset Row Counter?',
+          description: `This will reset your row counter from Row ${counters.rowCount} back to 1.`,
+          confirmLabel: 'Reset Row',
+          tone: 'warning' as const,
+        };
+      case 'reset-stitch':
+        return {
+          title: 'Reset Stitch Counter?',
+          description: `This will reset your stitch counter from Stitch ${counters.stitchCount} back to 1.`,
+          confirmLabel: 'Reset Stitch',
+          tone: 'warning' as const,
+        };
+      case 'reset-repeat':
+        return {
+          title: `Reset ${counters.repeatLabel || 'Repeat'}?`,
+          description: `This will reset "${counters.repeatLabel || 'Repeat'}" from ${counters.repeatCount} back to 1.`,
+          confirmLabel: 'Reset Counter',
+          tone: 'warning' as const,
+        };
+      case 'reset-extra':
+        return {
+          title: `Reset "${pendingConfirm.label}"?`,
+          description: `This will reset "${pendingConfirm.label}" from ${pendingConfirm.count} back to 0.`,
+          confirmLabel: 'Reset Counter',
+          tone: 'warning' as const,
+        };
+      case 'delete-extra':
+        return {
+          title: `Delete "${pendingConfirm.label}"?`,
+          description: `This will permanently delete the "${pendingConfirm.label}" extra counter, its count, and its notes.`,
+          confirmLabel: 'Delete Counter',
+          tone: 'danger' as const,
+        };
+    }
+  })();
+
   return (
-    <div className="divide-y divide-slate-200 dark:divide-slate-800">
+    <div className="@container divide-y divide-slate-200 dark:divide-slate-800">
       {/* Primary Row Counter */}
-      <section className="p-4">
+      <section className="p-3.5 @[280px]:p-4">
         <div className="flex items-center justify-between gap-2">
-          <div>
+          <div className="min-w-0">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Row Counter</h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
+            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
               {counters.targetRows ? `Target ${counters.targetRows} rows · ${rowProgress}%` : 'Open count'}
             </p>
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1 shrink-0">
             <label className="sr-only" htmlFor="target-rows-input">
               Target rows
             </label>
@@ -70,12 +261,16 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
                 const val = e.target.value ? Math.max(1, parseInt(e.target.value, 10) || 1) : null;
                 onCountersChange({ targetRows: val });
               }}
-              className="w-16 h-9 px-2 text-xs font-mono-tabular text-right rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0F5C6E]"
+              className="w-14 @[280px]:w-16 h-9 px-2 text-xs font-mono-tabular text-right rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0F5C6E]"
               title="Optional target rows"
             />
             <button
               type="button"
-              onClick={() => onCountersChange({ rowCount: 1 })}
+              onClick={() => {
+                if (counters.rowCount !== 1) {
+                  setPendingConfirm({ kind: 'reset-row' });
+                }
+              }}
               aria-label="Reset row counter to 1"
               title="Reset row counter to 1"
               className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 cursor-pointer"
@@ -90,19 +285,19 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
             type="button"
             onClick={() => onStepRow(-1)}
             aria-label="Decrease row count"
-            className="min-w-[52px] min-h-[52px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700 active:scale-[0.97] transition cursor-pointer"
+            className="min-w-[44px] @[280px]:min-w-[52px] min-h-[48px] @[280px]:min-h-[52px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700 active:scale-[0.97] transition cursor-pointer"
           >
             <Minus className="w-5 h-5" />
           </button>
 
-          <div className="flex-1 flex flex-col items-center justify-center py-1">
+          <div className="flex-1 flex flex-col items-center justify-center py-1 min-w-0">
             <input
               type="number"
               min={0}
               aria-label="Current row number"
               value={counters.rowCount}
               onChange={(e) => onCountersChange({ rowCount: Math.max(0, parseInt(e.target.value, 10) || 0) })}
-              className="w-full text-center text-4xl font-bold font-mono-tabular text-slate-900 dark:text-white bg-transparent focus:outline-none"
+              className="w-full text-center text-3xl @[280px]:text-4xl font-bold font-mono-tabular text-slate-900 dark:text-white bg-transparent focus:outline-none"
             />
           </div>
 
@@ -110,7 +305,7 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
             type="button"
             onClick={() => onStepRow(1)}
             aria-label="Increase row count"
-            className="min-w-[68px] min-h-[52px] px-4 flex items-center justify-center rounded-xl bg-[#0F5C6E] hover:bg-[#0D4B59] text-white font-semibold active:scale-[0.97] transition cursor-pointer shadow-xs"
+            className="min-w-[52px] @[280px]:min-w-[68px] min-h-[48px] @[280px]:min-h-[52px] px-3 @[280px]:px-4 flex items-center justify-center rounded-xl bg-[#0F5C6E] hover:bg-[#0D4B59] text-white font-semibold active:scale-[0.97] transition cursor-pointer shadow-xs"
           >
             <Plus className="w-6 h-6" />
           </button>
@@ -125,7 +320,7 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
           </div>
         )}
 
-        <div className="mt-3 flex items-center justify-between gap-2">
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
           <button
             type="button"
             onClick={() => onCursorChange({ linkRowToCursor: !cursor.linkRowToCursor })}
@@ -170,13 +365,17 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
       </section>
 
       {/* Stitch & Repeat Counters */}
-      <section className="p-4 grid grid-cols-2 gap-3">
+      <section className="p-3.5 @[280px]:p-4 grid grid-cols-1 @[260px]:grid-cols-2 gap-3">
         <div>
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">Stitch Count</span>
             <button
               type="button"
-              onClick={() => onCountersChange({ stitchCount: 1 })}
+              onClick={() => {
+                if (counters.stitchCount !== 1) {
+                  setPendingConfirm({ kind: 'reset-stitch' });
+                }
+              }}
               aria-label="Reset stitch counter"
               className="min-w-[28px] min-h-[28px] flex items-center justify-center rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
             >
@@ -188,7 +387,7 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
               type="button"
               onClick={() => onStepStitch(-1)}
               aria-label="Decrease stitch count"
-              className="min-w-[40px] min-h-[44px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
+              className="min-w-[38px] min-h-[42px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
             >
               <Minus className="w-4 h-4" />
             </button>
@@ -199,7 +398,7 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
               type="button"
               onClick={() => onStepStitch(1)}
               aria-label="Increase stitch count"
-              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-slate-200 cursor-pointer"
+              className="min-w-[42px] min-h-[42px] flex items-center justify-center rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-slate-200 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
             </button>
@@ -229,7 +428,11 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
             />
             <button
               type="button"
-              onClick={() => onCountersChange({ repeatCount: 1 })}
+              onClick={() => {
+                if (counters.repeatCount !== 1) {
+                  setPendingConfirm({ kind: 'reset-repeat' });
+                }
+              }}
               aria-label="Reset repeat counter"
               className="min-w-[28px] min-h-[28px] flex items-center justify-center rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer shrink-0"
             >
@@ -241,7 +444,7 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
               type="button"
               onClick={() => onCountersChange({ repeatCount: Math.max(0, counters.repeatCount - 1) })}
               aria-label="Decrease repeat count"
-              className="min-w-[40px] min-h-[44px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
+              className="min-w-[38px] min-h-[42px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
             >
               <Minus className="w-4 h-4" />
             </button>
@@ -252,7 +455,7 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
               type="button"
               onClick={() => onCountersChange({ repeatCount: counters.repeatCount + 1 })}
               aria-label="Increase repeat count"
-              className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg border border-slate-300 dark:border-slate-600 bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+              className="min-w-[42px] min-h-[42px] flex items-center justify-center rounded-lg border border-slate-300 dark:border-slate-600 bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer"
             >
               <Plus className="w-4 h-4" />
             </button>
@@ -276,11 +479,164 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
         </div>
       </section>
 
-      {/* Cursor Fine Nudge & Appearance */}
-      <section className="p-4">
-        <div className="flex items-center justify-between">
+      {/* Extra Custom Counters (up to 3) */}
+      <section className="p-3.5 @[280px]:p-4 space-y-3">
+        <div className="flex items-center justify-between gap-2">
           <div>
-            <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-200">Cursor Position &amp; Nudge</h3>
+            <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+              Extra Counters
+            </h3>
+            <p className="text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400">
+              {extraCounters.length} / 3 active
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={extraCounters.length >= 3}
+            onClick={handleAddExtraCounter}
+            className="inline-flex items-center gap-1 min-h-[32px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-[#0F5C6E] hover:text-[#0F5C6E] dark:hover:border-sky-400 dark:hover:text-sky-300 disabled:opacity-40 cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Add Counter</span>
+          </button>
+        </div>
+
+        {extraCounters.length === 0 ? (
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+            Add up to 3 color-coded counters for raglan shaping, sleeves, or stripe intervals.
+          </p>
+        ) : (
+          <div className="space-y-2.5">
+            {extraCounters.map((ec) => {
+              const themeStyle =
+                EXTRA_COUNTER_COLORS.find((c) => c.id === ec.color) || EXTRA_COUNTER_COLORS[0];
+
+              return (
+                <div
+                  key={ec.id}
+                  className={`rounded-xl border p-2.5 space-y-2 ${themeStyle.surfaceClass}`}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <input
+                      type="text"
+                      value={ec.label}
+                      maxLength={48}
+                      onChange={(e) => updateExtraCounter(ec.id, { label: e.target.value })}
+                      placeholder="Counter title"
+                      aria-label="Extra counter title"
+                      className={`flex-1 min-w-0 text-xs font-bold bg-transparent border-b border-transparent focus:border-slate-300 dark:focus:border-slate-600 focus:outline-none truncate ${themeStyle.accentTextClass}`}
+                    />
+                    <div className="flex items-center gap-1 shrink-0">
+                      {EXTRA_COUNTER_COLORS.map((swatch) => (
+                        <button
+                          key={swatch.id}
+                          type="button"
+                          onClick={() => updateExtraCounter(ec.id, { color: swatch.id })}
+                          aria-label={`Set ${ec.label} color to ${swatch.label}`}
+                          aria-pressed={ec.color === swatch.id}
+                          className={`w-4 h-4 rounded-full flex items-center justify-center cursor-pointer ${
+                            ec.color === swatch.id
+                              ? 'ring-2 ring-slate-900 dark:ring-white ring-offset-1 dark:ring-offset-slate-900'
+                              : 'opacity-75 hover:opacity-100'
+                          }`}
+                        >
+                          <span className={`w-3 h-3 rounded-full ${swatch.dotClass}`} />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <input
+                    type="text"
+                    value={ec.description}
+                    maxLength={160}
+                    onChange={(e) => updateExtraCounter(ec.id, { description: e.target.value })}
+                    placeholder="Notes / purpose (e.g. Decrease every 4th row)"
+                    aria-label="Extra counter description"
+                    className="w-full h-7 px-2 rounded-lg border border-slate-200/80 dark:border-slate-700/80 bg-white/80 dark:bg-slate-900/70 text-[11px] text-slate-700 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:border-[#0F5C6E]"
+                  />
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => updateExtraCounter(ec.id, { count: Math.max(0, ec.count - 1) })}
+                      aria-label={`Decrease ${ec.label}`}
+                      className="min-w-[36px] min-h-[38px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+
+                    <input
+                      type="number"
+                      min={0}
+                      value={ec.count}
+                      onChange={(e) =>
+                        updateExtraCounter(ec.id, {
+                          count: Math.max(0, parseInt(e.target.value, 10) || 0),
+                        })
+                      }
+                      aria-label={`${ec.label} value`}
+                      className="w-12 flex-1 text-center text-lg font-bold font-mono-tabular text-slate-900 dark:text-white bg-transparent focus:outline-none"
+                    />
+
+                    <button
+                      type="button"
+                      onClick={() => updateExtraCounter(ec.id, { count: ec.count + 1 })}
+                      aria-label={`Increase ${ec.label}`}
+                      className={`min-w-[40px] min-h-[38px] flex items-center justify-center rounded-lg font-semibold cursor-pointer ${themeStyle.plusBtnClass}`}
+                    >
+                      <Plus className="w-4 h-4" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (ec.count !== 0) {
+                          setPendingConfirm({
+                            kind: 'reset-extra',
+                            id: ec.id,
+                            label: ec.label || 'Counter',
+                            count: ec.count,
+                          });
+                        }
+                      }}
+                      title={`Reset ${ec.label}`}
+                      aria-label={`Reset ${ec.label}`}
+                      className="min-w-[32px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-900 hover:bg-white/80 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPendingConfirm({
+                          kind: 'delete-extra',
+                          id: ec.id,
+                          label: ec.label || 'Counter',
+                        })
+                      }
+                      title={`Delete ${ec.label}`}
+                      aria-label={`Delete ${ec.label}`}
+                      className="min-w-[32px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/50 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Cursor Fine Nudge & Appearance */}
+      <section className="p-3.5 @[280px]:p-4">
+        <div className="flex items-center justify-between gap-2">
+          <div className="min-w-0">
+            <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
+              Cursor Position &amp; Nudge
+            </h3>
             <p className="text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400">
               X {Math.round(cursor.xPercent)}% · Y {Math.round(cursor.yPercent)}%
             </p>
@@ -290,7 +646,7 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
             type="button"
             onClick={() => setShowCursorTuning((v) => !v)}
             aria-expanded={showCursorTuning}
-            className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+            className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 rounded-lg text-xs font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer shrink-0"
           >
             <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Tune</span>
@@ -298,13 +654,13 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
         </div>
 
         {/* Directional Nudge Buttons */}
-        <div className="mt-3 grid grid-cols-4 gap-2">
+        <div className="mt-3 grid grid-cols-4 gap-1.5 @[280px]:gap-2">
           <button
             type="button"
             disabled={cursor.locked}
             onClick={() => onNudgeCursor(-cursor.stepXPercent, 0)}
             aria-label="Nudge vertical cursor left"
-            className="min-h-[44px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
+            className="min-h-[40px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
@@ -313,7 +669,7 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
             disabled={cursor.locked}
             onClick={() => onNudgeCursor(0, -cursor.stepYPercent)}
             aria-label="Nudge horizontal cursor up"
-            className="min-h-[44px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
+            className="min-h-[40px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
           >
             <ArrowUp className="w-4 h-4" />
           </button>
@@ -322,7 +678,7 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
             disabled={cursor.locked}
             onClick={() => onNudgeCursor(0, cursor.stepYPercent)}
             aria-label="Nudge horizontal cursor down"
-            className="min-h-[44px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
+            className="min-h-[40px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
           >
             <ArrowDown className="w-4 h-4" />
           </button>
@@ -331,14 +687,51 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
             disabled={cursor.locked}
             onClick={() => onNudgeCursor(cursor.stepXPercent, 0)}
             aria-label="Nudge vertical cursor right"
-            className="min-h-[44px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
+            className="min-h-[40px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
           >
             <ArrowRight className="w-4 h-4" />
           </button>
         </div>
 
         {showCursorTuning && (
-          <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
+          <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3.5">
+            {/* Calibration Box & Tuning Lock Header */}
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                disabled={tuningLocked}
+                onClick={onStartBoxCalibration}
+                className={`flex-1 inline-flex items-center justify-center gap-1.5 min-h-[36px] px-2.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                  isCalibratingBox
+                    ? 'border-[#0F5C6E] bg-[#0F5C6E] text-white'
+                    : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:border-[#0F5C6E]'
+                }`}
+                title="Draw a box over the pattern grid to auto-calculate row & stitch distances"
+              >
+                <Grid className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{isCalibratingBox ? 'Drawing Grid Box...' : 'Calibrate via Grid Box'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onCursorChange({ tuningLocked: !tuningLocked })}
+                aria-pressed={tuningLocked}
+                aria-label={tuningLocked ? 'Unlock calibration tuning' : 'Lock calibration tuning'}
+                title={
+                  tuningLocked
+                    ? 'Calibration locked — click to unlock manual tuning'
+                    : 'Lock spacing & band calibration once accurate'
+                }
+                className={`min-w-[38px] min-h-[36px] px-2.5 inline-flex items-center justify-center gap-1 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                  tuningLocked
+                    ? 'border-slate-900 bg-slate-900 text-white dark:border-slate-100 dark:bg-slate-100 dark:text-slate-900'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700'
+                }`}
+              >
+                {tuningLocked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+              </button>
+            </div>
+
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs text-slate-600 dark:text-slate-400">Cursor Color</span>
               <div className="flex items-center gap-2">
@@ -361,56 +754,162 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
               </div>
             </div>
 
-            <div>
-              <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
-                <span>Row Step Distance</span>
-                <span className="font-mono-tabular">{cursor.stepYPercent.toFixed(1)}%</span>
+            {/* Row Step Distance (%) */}
+            <div className={tuningLocked ? 'opacity-55' : ''}>
+              <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
+                <label htmlFor="tune-step-y">Row Step Distance</label>
+                <div className="inline-flex items-center gap-1">
+                  <input
+                    id="tune-step-y"
+                    type="number"
+                    min={0.1}
+                    max={50}
+                    step={0.05}
+                    disabled={tuningLocked}
+                    value={cursor.stepYPercent}
+                    onChange={(e) => {
+                      const val = parseFloat(e.target.value);
+                      if (!Number.isNaN(val)) {
+                        onCursorChange({ stepYPercent: clampTunePercent(val, 0.1, 50) });
+                      }
+                    }}
+                    className="w-16 h-7 px-1.5 text-right text-xs font-mono-tabular rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#0F5C6E]"
+                  />
+                  <span className="font-mono-tabular text-[11px]">%</span>
+                </div>
               </div>
               <input
                 type="range"
-                min={0.5}
-                max={8}
-                step={0.1}
-                value={cursor.stepYPercent}
+                min={0.2}
+                max={15}
+                step={0.05}
+                disabled={tuningLocked}
+                value={Math.min(15, cursor.stepYPercent)}
                 onChange={(e) => onCursorChange({ stepYPercent: parseFloat(e.target.value) })}
-                className="mt-1 w-full accent-[#0F5C6E]"
+                className="mt-1 w-full accent-[#0F5C6E] disabled:cursor-not-allowed"
               />
             </div>
 
-            <div>
-              <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
-                <span>Stitch Step Distance</span>
-                <span className="font-mono-tabular">{cursor.stepXPercent.toFixed(1)}%</span>
+            {/* Stitch Step Distance (%) */}
+            <div className={tuningLocked ? 'opacity-55' : ''}>
+              <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
+                <label htmlFor="tune-step-x">Stitch Step Distance</label>
+                <div className="inline-flex items-center gap-1">
+                  <input
+                    id="tune-step-x"
+                    type="number"
+                    min={0.1}
+                    max={50}
+                    step={0.05}
+                    disabled={tuningLocked}
+                    value={cursor.stepXPercent}
+                    onChange={(e) => {
+                      const val = parseFloat(e.target.value);
+                      if (!Number.isNaN(val)) {
+                        onCursorChange({ stepXPercent: clampTunePercent(val, 0.1, 50) });
+                      }
+                    }}
+                    className="w-16 h-7 px-1.5 text-right text-xs font-mono-tabular rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#0F5C6E]"
+                  />
+                  <span className="font-mono-tabular text-[11px]">%</span>
+                </div>
               </div>
               <input
                 type="range"
-                min={0.5}
-                max={8}
-                step={0.1}
-                value={cursor.stepXPercent}
+                min={0.2}
+                max={15}
+                step={0.05}
+                disabled={tuningLocked}
+                value={Math.min(15, cursor.stepXPercent)}
                 onChange={(e) => onCursorChange({ stepXPercent: parseFloat(e.target.value) })}
-                className="mt-1 w-full accent-[#0F5C6E]"
+                className="mt-1 w-full accent-[#0F5C6E] disabled:cursor-not-allowed"
               />
             </div>
 
-            <div>
-              <div className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400">
-                <span>Highlight Band Height</span>
-                <span className="font-mono-tabular">{cursor.bandHeightPercent.toFixed(1)}%</span>
+            {/* Row Indicator Band Height (%) */}
+            <div className={tuningLocked ? 'opacity-55' : ''}>
+              <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
+                <label htmlFor="tune-band-h">Row Band Height</label>
+                <div className="inline-flex items-center gap-1">
+                  <input
+                    id="tune-band-h"
+                    type="number"
+                    min={0.2}
+                    max={25}
+                    step={0.05}
+                    disabled={tuningLocked}
+                    value={cursor.bandHeightPercent}
+                    onChange={(e) => {
+                      const val = parseFloat(e.target.value);
+                      if (!Number.isNaN(val)) {
+                        onCursorChange({ bandHeightPercent: clampTunePercent(val, 0.2, 25) });
+                      }
+                    }}
+                    className="w-16 h-7 px-1.5 text-right text-xs font-mono-tabular rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#0F5C6E]"
+                  />
+                  <span className="font-mono-tabular text-[11px]">%</span>
+                </div>
               </div>
               <input
                 type="range"
-                min={1.2}
-                max={6}
-                step={0.2}
-                value={cursor.bandHeightPercent}
+                min={0.4}
+                max={12}
+                step={0.05}
+                disabled={tuningLocked}
+                value={Math.min(12, cursor.bandHeightPercent)}
                 onChange={(e) => onCursorChange({ bandHeightPercent: parseFloat(e.target.value) })}
-                className="mt-1 w-full accent-[#0F5C6E]"
+                className="mt-1 w-full accent-[#0F5C6E] disabled:cursor-not-allowed"
+              />
+            </div>
+
+            {/* Stitch Indicator Band Width (%) */}
+            <div className={tuningLocked ? 'opacity-55' : ''}>
+              <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
+                <label htmlFor="tune-band-w">Stitch Band Width</label>
+                <div className="inline-flex items-center gap-1">
+                  <input
+                    id="tune-band-w"
+                    type="number"
+                    min={0.2}
+                    max={25}
+                    step={0.05}
+                    disabled={tuningLocked}
+                    value={bandWidthPercent}
+                    onChange={(e) => {
+                      const val = parseFloat(e.target.value);
+                      if (!Number.isNaN(val)) {
+                        onCursorChange({ bandWidthPercent: clampTunePercent(val, 0.2, 25) });
+                      }
+                    }}
+                    className="w-16 h-7 px-1.5 text-right text-xs font-mono-tabular rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#0F5C6E]"
+                  />
+                  <span className="font-mono-tabular text-[11px]">%</span>
+                </div>
+              </div>
+              <input
+                type="range"
+                min={0.4}
+                max={12}
+                step={0.05}
+                disabled={tuningLocked}
+                value={Math.min(12, bandWidthPercent)}
+                onChange={(e) => onCursorChange({ bandWidthPercent: parseFloat(e.target.value) })}
+                className="mt-1 w-full accent-[#0F5C6E] disabled:cursor-not-allowed"
               />
             </div>
           </div>
         )}
       </section>
+
+      <ConfirmModal
+        isOpen={pendingConfirm !== null}
+        title={confirmCopy?.title || 'Confirm Action'}
+        description={confirmCopy?.description || ''}
+        confirmLabel={confirmCopy?.confirmLabel || 'Confirm'}
+        tone={confirmCopy?.tone || 'warning'}
+        onConfirm={executePendingConfirm}
+        onCancel={() => setPendingConfirm(null)}
+      />
     </div>
   );
 };

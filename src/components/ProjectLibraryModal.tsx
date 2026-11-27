@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Columns2,
   FileImage,
   FileText,
   FolderOpen,
@@ -14,6 +15,7 @@ import {
 } from 'lucide-react';
 import { AuthUser, PatternProject } from '../types/pattern';
 import { DirectoryUser, fetchUserDirectory } from '../utils/api';
+import { ConfirmModal } from './ConfirmModal';
 
 interface ProjectLibraryModalProps {
   isOpen: boolean;
@@ -23,6 +25,7 @@ interface ProjectLibraryModalProps {
   onClose: () => void;
   onSelectProject: (id: string) => void;
   onUploadFile: (file: File) => Promise<void>;
+  onOpenCreateComposite: () => void;
   onDeleteProject: (id: string) => Promise<void>;
   onRenameProject: (id: string, newName: string) => Promise<void>;
   onUpdateSharing: (id: string, sharedWithUsernames: string[]) => Promise<void>;
@@ -39,6 +42,7 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
   onClose,
   onSelectProject,
   onUploadFile,
+  onOpenCreateComposite,
   onDeleteProject,
   onRenameProject,
   onUpdateSharing,
@@ -47,7 +51,12 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
   onLogout,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [pendingDeleteProject, setPendingDeleteProject] = useState<PatternProject | null>(null);
+  const [isDeletingProject, setIsDeletingProject] = useState(false);
+  const [pendingRemoveShare, setPendingRemoveShare] = useState<{
+    project: PatternProject;
+    username: string;
+  } | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [nameDraft, setNameDraft] = useState('');
   const [sharingId, setSharingId] = useState<string | null>(null);
@@ -133,7 +142,7 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
             <FolderOpen className="w-5 h-5 text-[#0F5C6E] dark:text-sky-400 shrink-0" aria-hidden="true" />
             <div className="min-w-0">
               <h2 id="library-modal-title" className="text-base font-semibold text-slate-900 dark:text-white truncate">
-                Saved Patterns
+                Saved Patterns &amp; Projects
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular truncate">
                 @{currentUser.username} ·{' '}
@@ -151,7 +160,7 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
           </button>
         </div>
 
-        <div className="p-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50">
+        <div className="p-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 space-y-2.5">
           <input
             ref={fileInputRef}
             type="file"
@@ -159,16 +168,30 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
             onChange={handleFileChange}
             className="hidden"
           />
-          <button
-            type="button"
-            disabled={isUploading}
-            onClick={() => fileInputRef.current?.click()}
-            className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F5C6E] hover:bg-[#0D4B59] text-white text-sm font-semibold transition-colors cursor-pointer disabled:opacity-50"
-          >
-            <Plus className="w-4 h-4" aria-hidden="true" />
-            <span>{isUploading ? 'Uploading Pattern...' : 'Import PDF or Image Pattern'}</span>
-          </button>
-          {uploadError && <p className="mt-2 text-xs text-red-600 dark:text-red-400">{uploadError}</p>}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={isUploading}
+              onClick={() => fileInputRef.current?.click()}
+              className="min-h-[44px] px-3 inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F5C6E] hover:bg-[#0D4B59] text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>{isUploading ? 'Uploading...' : 'Import PDF / Image'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenCreateComposite();
+              }}
+              className="min-h-[44px] px-3 inline-flex items-center justify-center gap-2 rounded-xl border border-[#0F5C6E]/35 bg-white dark:bg-slate-800 text-[#0F5C6E] dark:text-sky-300 hover:bg-[#0F5C6E]/8 dark:hover:bg-sky-400/10 text-xs font-semibold transition-colors cursor-pointer"
+            >
+              <Columns2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>New Side-by-Side Project</span>
+            </button>
+          </div>
+          {uploadError && <p className="text-xs text-red-600 dark:text-red-400">{uploadError}</p>}
         </div>
 
         <div className="flex-1 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800">
@@ -178,6 +201,7 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
             const isSharingThis = sharingId === p.id;
             const sharedList = p.sharedWithUsernames || [];
             const availableToAdd = directoryUsers.filter((u) => !sharedList.includes(u.username));
+            const panelCount = p.sourceType === 'composite' ? (p.counters.panels?.length ?? 0) : 0;
 
             return (
               <div
@@ -223,7 +247,9 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
                         className="w-full text-left cursor-pointer group"
                       >
                         <div className="flex items-center gap-2">
-                          {p.sourceType === 'pdf' ? (
+                          {p.sourceType === 'composite' ? (
+                            <Columns2 className="w-4 h-4 text-teal-600 dark:text-teal-400 shrink-0" aria-hidden="true" />
+                          ) : p.sourceType === 'pdf' ? (
                             <FileText className="w-4 h-4 text-[#0F5C6E] dark:text-sky-400 shrink-0" aria-hidden="true" />
                           ) : (
                             <FileImage className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
@@ -233,7 +259,10 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
                           </span>
                         </div>
                         <p className="mt-0.5 text-xs font-mono-tabular text-slate-500 dark:text-slate-400">
-                          {p.sourceType.toUpperCase()} · Row {p.counters.rowCount} · St {p.counters.stitchCount} ·{' '}
+                          {p.sourceType === 'composite'
+                            ? `SIDE-BY-SIDE (${panelCount} ${panelCount === 1 ? 'chart' : 'charts'})`
+                            : p.sourceType.toUpperCase()}{' '}
+                          · Row {p.counters.rowCount} · St {p.counters.stitchCount} ·{' '}
                           {p.notes.length} {p.notes.length === 1 ? 'note' : 'notes'}
                           {!isOwner && p.ownerUsername ? ` · Shared by @${p.ownerUsername}` : ''}
                           {isOwner && sharedList.length > 0 ? ` · Shared (${sharedList.length})` : ''}
@@ -275,27 +304,14 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
                     )}
 
                     {projects.length > 1 && (
-                      confirmDeleteId === p.id ? (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await onDeleteProject(p.id);
-                            setConfirmDeleteId(null);
-                          }}
-                          className="min-h-[36px] px-2.5 rounded-lg bg-red-600 text-white text-xs font-semibold cursor-pointer"
-                        >
-                          {isOwner ? 'Confirm' : 'Leave'}
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(p.id)}
-                          aria-label={isOwner ? `Delete ${p.name}` : `Remove shared pattern ${p.name}`}
-                          className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )
+                      <button
+                        type="button"
+                        onClick={() => setPendingDeleteProject(p)}
+                        aria-label={isOwner ? `Delete ${p.name}` : `Remove shared pattern ${p.name}`}
+                        className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
                     )}
                   </div>
                 </div>
@@ -364,7 +380,7 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
                               <button
                                 type="button"
                                 disabled={isSavingShare}
-                                onClick={() => handleRemoveCollaborator(p, uname)}
+                                onClick={() => setPendingRemoveShare({ project: p, username: uname })}
                                 aria-label={`Stop sharing with ${uname}`}
                                 className="text-slate-400 hover:text-red-600 cursor-pointer"
                               >
@@ -427,6 +443,47 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
           </div>
         </div>
       </div>
+
+      <ConfirmModal
+        isOpen={pendingDeleteProject !== null}
+        title={
+          pendingDeleteProject?.isOwner !== false
+            ? `Delete "${pendingDeleteProject?.name}"?`
+            : `Leave "${pendingDeleteProject?.name}"?`
+        }
+        description={
+          pendingDeleteProject?.isOwner !== false
+            ? `This will permanently delete "${pendingDeleteProject?.name}", its saved counters, notes, and collaborators' access.`
+            : `Remove "${pendingDeleteProject?.name}" from your library and clear your saved row/stitch progress for it?`
+        }
+        confirmLabel={pendingDeleteProject?.isOwner !== false ? 'Delete Permanently' : 'Leave Pattern'}
+        isBusy={isDeletingProject}
+        onConfirm={async () => {
+          if (!pendingDeleteProject) return;
+          setIsDeletingProject(true);
+          try {
+            await onDeleteProject(pendingDeleteProject.id);
+            setPendingDeleteProject(null);
+          } finally {
+            setIsDeletingProject(false);
+          }
+        }}
+        onCancel={() => setPendingDeleteProject(null)}
+      />
+
+      <ConfirmModal
+        isOpen={pendingRemoveShare !== null}
+        title={`Remove @${pendingRemoveShare?.username}?`}
+        description={`Stop sharing "${pendingRemoveShare?.project.name}" with @${pendingRemoveShare?.username}?`}
+        confirmLabel="Remove Collaborator"
+        onConfirm={async () => {
+          if (!pendingRemoveShare) return;
+          const target = pendingRemoveShare;
+          setPendingRemoveShare(null);
+          await handleRemoveCollaborator(target.project, target.username);
+        }}
+        onCancel={() => setPendingRemoveShare(null)}
+      />
     </div>
   );
 };
