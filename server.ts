@@ -1269,10 +1269,19 @@ async function createApp() {
     })
   );
 
-  // Centralized API error handler so database connectivity errors never crash the server
+  // Ensure unmatched /api/* endpoints return JSON rather than falling through to SPA HTML
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  // Centralized API error handler so JSON/database errors always return JSON and never crash the server
   app.use('/api', (err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     if (err instanceof DatabaseUnavailableError) {
       res.status(503).json({ error: err.message });
+      return;
+    }
+    if (err instanceof SyntaxError && 'body' in err) {
+      res.status(400).json({ error: 'Invalid JSON request body.' });
       return;
     }
     console.error('[API Error]', err);
@@ -1283,19 +1292,36 @@ async function createApp() {
 
   if (IS_PROD) {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('sw.js') || filePath.endsWith('index.html')) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      })
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
+    // Disable Vite HMR in proxied/AI Studio environments where WebSockets disconnect and trigger @vite/client reload loops
+    const hmrDisabled =
+      process.env.DISABLE_HMR === 'true' ||
+      (process.env.DISABLE_HMR !== 'false' &&
+        Boolean(process.env.K_SERVICE || process.env.NGINX_PORT || process.env.APP_URL));
+    if (hmrDisabled) {
+      process.env.DISABLE_HMR = 'true';
+    }
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
         allowedHosts: true,
-        ws: {
-          server: httpServer,
-        },
+        ...(hmrDisabled
+          ? { hmr: false, ws: false, watch: null }
+          : { ws: { server: httpServer } }),
       },
       appType: 'spa',
     });

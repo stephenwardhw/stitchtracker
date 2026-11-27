@@ -30,9 +30,21 @@ export interface DirectoryUser {
   displayName: string;
 }
 
+function tryParseJson(raw: string): { ok: true; data: unknown } | { ok: false } {
+  if (!raw || !raw.trim()) {
+    return { ok: false };
+  }
+  try {
+    return { ok: true, data: JSON.parse(raw) };
+  } catch {
+    return { ok: false };
+  }
+}
+
 async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set('X-Requested-With', 'Rowline');
+  headers.set('Accept', 'application/json');
   if (init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
@@ -43,18 +55,33 @@ async function apiFetch<T>(url: string, init: RequestInit = {}): Promise<T> {
     headers,
   });
 
+  const rawText = await res.text();
+  const parsed = tryParseJson(rawText);
+  const looksLikeHtml = rawText.trimStart().startsWith('<');
+
   if (!res.ok) {
     let msg = `Request failed (${res.status})`;
-    try {
-      const errBody = (await res.json()) as { error?: string };
-      if (errBody?.error) msg = errBody.error;
-    } catch {
-      // ignore non-JSON error body
+    if (parsed.ok && parsed.data && typeof parsed.data === 'object') {
+      const errObj = parsed.data as { error?: unknown };
+      if (typeof errObj.error === 'string' && errObj.error.trim()) {
+        msg = errObj.error;
+      }
+    } else if (looksLikeHtml) {
+      msg = `Server returned an unexpected HTML response (${res.status}). Ensure the Rowline backend is running on this host.`;
     }
     throw new Error(msg);
   }
 
-  return res.json() as Promise<T>;
+  if (!parsed.ok) {
+    if (looksLikeHtml || res.redirected) {
+      throw new Error(
+        'Received an HTML page instead of an API response. Make sure you are accessing the site through the running Rowline server and your browser session is signed in.'
+      );
+    }
+    throw new Error('Server returned an invalid non-JSON response.');
+  }
+
+  return parsed.data as T;
 }
 
 export function arrayBufferToBase64(buffer: ArrayBuffer): string {
