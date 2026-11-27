@@ -147,6 +147,7 @@ export default function App() {
   const quickUploadRef = useRef<HTMLInputElement>(null);
   const activeProjectIdRef = useRef<string>('');
   const currentUserRef = useRef<AuthUser | null>(null);
+  const attemptedPanelFetchRef = useRef<Set<string>>(new Set());
 
   const activeProject = projects.find((p) => p.id === activeProjectId) || projects[0] || null;
 
@@ -159,6 +160,9 @@ export default function App() {
     }
     return map;
   }, [panelBinaries, projects]);
+
+  const mergedPanelBinariesRef = useRef<Record<string, ArrayBuffer>>(mergedPanelBinaries);
+  mergedPanelBinariesRef.current = mergedPanelBinaries;
 
   const availableSinglePatterns = useMemo(
     () => projects.filter((p) => p.sourceType !== 'composite'),
@@ -230,13 +234,17 @@ export default function App() {
         return knownBinaries;
       }
       const uniqueIds = Array.from(new Set(project.counters.panels.map((p) => p.patternId)));
-      const missingIds = uniqueIds.filter((id) => !knownBinaries[id] || knownBinaries[id].byteLength === 0);
+      const missingIds = uniqueIds.filter((id) => {
+        if (knownBinaries[id] && knownBinaries[id].byteLength > 0) return false;
+        return !attemptedPanelFetchRef.current.has(`${project.id}:${id}`);
+      });
       if (missingIds.length === 0) {
         return knownBinaries;
       }
       const fetchedEntries: Record<string, ArrayBuffer> = {};
       await Promise.all(
         missingIds.map(async (panelPatternId) => {
+          attemptedPanelFetchRef.current.add(`${project.id}:${panelPatternId}`);
           try {
             const buf = await fetchPatternBinary(panelPatternId, project.id);
             fetchedEntries[panelPatternId] = buf;
@@ -256,7 +264,7 @@ export default function App() {
   const ensureBinaryLoaded = useCallback(
     async (userId: string, project: PatternProject): Promise<PatternProject> => {
       if (project.sourceType === 'composite') {
-        await ensureCompositePanelBinaries(project, mergedPanelBinaries);
+        await ensureCompositePanelBinaries(project, mergedPanelBinariesRef.current);
         return project;
       }
       if (project.fileData && project.fileData.byteLength > 0) {
@@ -273,7 +281,7 @@ export default function App() {
         setIsLoadingFile(false);
       }
     },
-    [ensureCompositePanelBinaries, mergedPanelBinaries]
+    [ensureCompositePanelBinaries]
   );
 
   // Hydrate missing constituent binaries whenever a composite project is active or gains new panels
@@ -384,7 +392,10 @@ export default function App() {
     [ensureBinaryLoaded, ensureCompositePanelBinaries, markOffline, markSynced, showToast]
   );
 
-  // Initial session check on mount
+  const loadUserWorkspaceRef = useRef(loadUserWorkspace);
+  loadUserWorkspaceRef.current = loadUserWorkspace;
+
+  // Initial session check strictly once on mount
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -395,7 +406,7 @@ export default function App() {
         setRequiresSetupCode(session.requiresSetupCode);
         if (session.user) {
           setCurrentUser(session.user);
-          await loadUserWorkspace(session.user);
+          await loadUserWorkspaceRef.current(session.user);
         } else {
           setIsInitializing(false);
         }
@@ -409,7 +420,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [loadUserWorkspace]);
+  }, []);
 
   // Pull fresh cross-device updates when returning to this tab without pending local edits
   useEffect(() => {
