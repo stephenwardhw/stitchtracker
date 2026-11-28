@@ -19,7 +19,7 @@ if (import.meta.env.DEV) {
       .catch(() => {});
   }
 } else {
-  registerSW({ immediate: false });
+  registerSW({ immediate: true });
 }
 
 createRoot(document.getElementById('root')!).render(<App />);
