@@ -124,16 +124,36 @@ export function fileToStampDataUrl(file: File): Promise<string> {
       reject(new Error(`"${file.name}" is not a supported image file.`));
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        resolve(reader.result);
-      } else {
-        reject(new Error(`Unable to read "${file.name}".`));
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const maxDim = 160;
+        const iw = Math.max(1, img.naturalWidth || img.width || maxDim);
+        const ih = Math.max(1, img.naturalHeight || img.height || maxDim);
+        const scale = Math.min(1, maxDim / Math.max(iw, ih));
+        const w = Math.max(16, Math.round(iw * scale));
+        const h = Math.max(16, Math.round(ih * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error(`Unable to process "${file.name}".`));
+          return;
+        }
+        ctx.clearRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        resolve(canvas.toDataURL('image/png'));
+      } finally {
+        URL.revokeObjectURL(objectUrl);
       }
     };
-    reader.onerror = () => reject(new Error(`Unable to read "${file.name}".`));
-    reader.readAsDataURL(file);
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error(`Unable to read "${file.name}".`));
+    };
+    img.src = objectUrl;
   });
 }
 

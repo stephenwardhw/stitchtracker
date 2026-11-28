@@ -2,8 +2,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Eraser,
   FileDown,
+  Globe,
   Grid,
   ImagePlus,
+  Lock,
   RotateCcw,
   Save,
   Trash2,
@@ -11,6 +13,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import type { CustomGridData } from '../types/pattern';
 import {
   BUILTIN_STITCH_STAMPS,
   cellKey,
@@ -23,14 +26,25 @@ import {
 import { ConfirmModal } from './ConfirmModal';
 import { ExportPdfModal } from './ExportPdfModal';
 
+export interface EditableGridPatternInput {
+  id: string;
+  title: string;
+  isPublic: boolean;
+  gridData: CustomGridData;
+}
+
 interface GridPatternBuilderModalProps {
   isOpen: boolean;
+  initialPattern?: EditableGridPatternInput | null;
   onClose: () => void;
   onSaveToWorkspace: (
     rendered: RenderedGridPng,
     title: string,
     rows: number,
-    cols: number
+    cols: number,
+    gridData: CustomGridData,
+    isPublic: boolean,
+    editingPatternId?: string
   ) => Promise<void>;
   onPdfExported?: (fileName: string) => void;
 }
@@ -40,11 +54,13 @@ const MAX_COLS = 60;
 
 export const GridPatternBuilderModal: React.FC<GridPatternBuilderModalProps> = ({
   isOpen,
+  initialPattern = null,
   onClose,
   onSaveToWorkspace,
   onPdfExported,
 }) => {
   const [title, setTitle] = useState('Custom Grid Pattern');
+  const [isPublic, setIsPublic] = useState(false);
   const [rows, setRows] = useState(16);
   const [cols, setCols] = useState(16);
   const [draftRows, setDraftRows] = useState(16);
@@ -96,11 +112,65 @@ export const GridPatternBuilderModal: React.FC<GridPatternBuilderModalProps> = (
   const activeStamp = selectedTool === 'eraser' ? null : stampsById.get(selectedTool) || null;
   const filledCellCount = useMemo(() => Object.keys(cells).length, [cells]);
 
+  const isEditing = Boolean(initialPattern);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (initialPattern) {
+      const g = initialPattern.gridData;
+      const safeRows = Math.max(1, Math.min(MAX_ROWS, Math.round(g.rows) || 16));
+      const safeCols = Math.max(1, Math.min(MAX_COLS, Math.round(g.cols) || 16));
+      setTitle(initialPattern.title || 'Custom Grid Pattern');
+      setIsPublic(Boolean(initialPattern.isPublic));
+      setRows(safeRows);
+      setCols(safeCols);
+      setDraftRows(safeRows);
+      setDraftCols(safeCols);
+      setShowNumbers(g.showNumbers !== false);
+      setCustomStamps(
+        Array.isArray(g.customStamps)
+          ? g.customStamps.map((s) => ({
+              id: s.id,
+              name: s.name,
+              dataUrl: s.dataUrl,
+              isBuiltin: false,
+            }))
+          : []
+      );
+      setCells({ ...(g.cells || {}) });
+      setUndoStack([]);
+      setHasUnsavedChanges(false);
+      setSelectedTool(BUILTIN_STITCH_STAMPS[0].id);
+      setUploadError(null);
+      setZoom(1);
+    } else {
+      setTitle('Custom Grid Pattern');
+      setIsPublic(false);
+      setRows(16);
+      setCols(16);
+      setDraftRows(16);
+      setDraftCols(16);
+      setShowNumbers(true);
+      setCustomStamps([]);
+      setCells({});
+      setUndoStack([]);
+      setHasUnsavedChanges(false);
+      setSelectedTool(BUILTIN_STITCH_STAMPS[0].id);
+      setUploadError(null);
+      setZoom(1);
+    }
+    setConfirmClearOpen(false);
+    setConfirmDiscardOpen(false);
+    setPendingShrink(null);
+    setPendingDeleteStamp(null);
+  }, [isOpen, initialPattern]);
+
   const handleUndo = useCallback(() => {
     setUndoStack((prev) => {
       if (prev.length === 0) return prev;
       const last = prev[prev.length - 1];
       setCells(last);
+      setHasUnsavedChanges(true);
       return prev.slice(0, -1);
     });
   }, []);
@@ -213,6 +283,7 @@ export const GridPatternBuilderModal: React.FC<GridPatternBuilderModalProps> = (
       if (created.length > 0) {
         setCustomStamps((prev) => [...created, ...prev]);
         setSelectedTool(created[0].id);
+        setHasUnsavedChanges(true);
       }
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'Unable to load image file.');
@@ -342,7 +413,28 @@ export const GridPatternBuilderModal: React.FC<GridPatternBuilderModalProps> = (
         stampsById,
         showNumbers,
       });
-      await onSaveToWorkspace(rendered, cleanTitle, rows, cols);
+      const gridData: CustomGridData = {
+        version: 1,
+        rows,
+        cols,
+        showNumbers,
+        cells: { ...cells },
+        customStamps: customStamps.map((s) => ({
+          id: s.id,
+          name: s.name,
+          dataUrl: s.dataUrl,
+          isBuiltin: false,
+        })),
+      };
+      await onSaveToWorkspace(
+        rendered,
+        cleanTitle,
+        rows,
+        cols,
+        gridData,
+        isPublic,
+        initialPattern?.id
+      );
       setHasUnsavedChanges(false);
       onClose();
     } catch (err) {
@@ -386,6 +478,7 @@ export const GridPatternBuilderModal: React.FC<GridPatternBuilderModalProps> = (
       }
       return next;
     });
+    setHasUnsavedChanges(true);
     if (selectedTool === stamp.id) {
       setSelectedTool(BUILTIN_STITCH_STAMPS[0].id);
     }
@@ -416,7 +509,7 @@ export const GridPatternBuilderModal: React.FC<GridPatternBuilderModalProps> = (
                 id="grid-builder-title"
                 className="text-base font-semibold text-slate-900 dark:text-white truncate"
               >
-                Create Grid Knitting Pattern
+                {isEditing ? 'Edit Custom Grid Pattern' : 'Create Grid Knitting Pattern'}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                 Set grid size, pick or upload a knitting image, then click or drag across cells to paint.
@@ -439,26 +532,68 @@ export const GridPatternBuilderModal: React.FC<GridPatternBuilderModalProps> = (
         <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
           {/* Left Controls & Image Stamp Palette */}
           <aside className="w-full md:w-80 lg:w-88 shrink-0 border-b md:border-b-0 md:border-r border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 overflow-y-auto p-4 space-y-5 max-h-[40vh] md:max-h-none">
-            {/* Pattern Name */}
-            <div>
-              <label
-                htmlFor="grid-pattern-name"
-                className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
-              >
-                Pattern Name
-              </label>
-              <input
-                id="grid-pattern-name"
-                type="text"
-                value={title}
-                onChange={(e) => {
-                  setTitle(e.target.value);
-                  setHasUnsavedChanges(true);
-                }}
-                maxLength={100}
-                placeholder="Custom Grid Pattern"
-                className="mt-1.5 w-full h-10 px-3 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#0F5C6E]"
-              />
+            {/* Pattern Name & Library Visibility */}
+            <div className="space-y-3">
+              <div>
+                <label
+                  htmlFor="grid-pattern-name"
+                  className="block text-xs font-semibold text-slate-700 dark:text-slate-200"
+                >
+                  Pattern Name
+                </label>
+                <input
+                  id="grid-pattern-name"
+                  type="text"
+                  value={title}
+                  onChange={(e) => {
+                    setTitle(e.target.value);
+                    setHasUnsavedChanges(true);
+                  }}
+                  maxLength={100}
+                  placeholder="Custom Grid Pattern"
+                  className="mt-1.5 w-full h-10 px-3 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#0F5C6E]"
+                />
+              </div>
+
+              <div>
+                <span className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1.5">
+                  Library Visibility
+                </span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsPublic(false);
+                      setHasUnsavedChanges(true);
+                    }}
+                    aria-pressed={!isPublic}
+                    className={`min-h-[36px] px-2.5 inline-flex items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                      !isPublic
+                        ? 'border-[#0F5C6E] bg-[#0F5C6E]/10 text-[#0F5C6E] dark:border-sky-400 dark:bg-sky-400/15 dark:text-sky-300'
+                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Private</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsPublic(true);
+                      setHasUnsavedChanges(true);
+                    }}
+                    aria-pressed={isPublic}
+                    className={`min-h-[36px] px-2.5 inline-flex items-center justify-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                      isPublic
+                        ? 'border-[#0F5C6E] bg-[#0F5C6E]/10 text-[#0F5C6E] dark:border-sky-400 dark:bg-sky-400/15 dark:text-sky-300'
+                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    <Globe className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Public</span>
+                  </button>
+                </div>
+              </div>
             </div>
 
             {/* Grid Dimensions */}
@@ -514,7 +649,10 @@ export const GridPatternBuilderModal: React.FC<GridPatternBuilderModalProps> = (
                   <input
                     type="checkbox"
                     checked={showNumbers}
-                    onChange={(e) => setShowNumbers(e.target.checked)}
+                    onChange={(e) => {
+                      setShowNumbers(e.target.checked);
+                      setHasUnsavedChanges(true);
+                    }}
                     className="w-3.5 h-3.5 accent-[#0F5C6E]"
                   />
                   <span>Show row/stitch numbers</span>
@@ -889,7 +1027,13 @@ export const GridPatternBuilderModal: React.FC<GridPatternBuilderModalProps> = (
               className="min-h-[40px] px-4 inline-flex items-center gap-1.5 rounded-xl bg-[#0F5C6E] hover:bg-[#0D4B59] text-white text-xs font-semibold cursor-pointer disabled:opacity-40 whitespace-nowrap"
             >
               <Save className="w-4 h-4" aria-hidden="true" />
-              <span>{isSaving ? 'Saving...' : 'Save to Workspace'}</span>
+              <span>
+                {isSaving
+                  ? 'Saving...'
+                  : isEditing
+                  ? 'Save Changes'
+                  : 'Save to Workspace'}
+              </span>
             </button>
           </div>
         </div>
@@ -904,6 +1048,7 @@ export const GridPatternBuilderModal: React.FC<GridPatternBuilderModalProps> = (
         onConfirm={() => {
           setUndoStack((prev) => [...prev.slice(-39), cells]);
           setCells({});
+          setHasUnsavedChanges(true);
           setConfirmClearOpen(false);
         }}
         onCancel={() => setConfirmClearOpen(false)}

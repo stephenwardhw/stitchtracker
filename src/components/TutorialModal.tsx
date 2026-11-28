@@ -34,19 +34,19 @@ const TUTORIAL_STEPS: TutorialStep[] = [
     icon: <FolderOpen className="w-5 h-5 text-[#0F5C6E] dark:text-sky-400" />,
     points: [
       {
-        heading: 'Import PDFs or Images',
+        heading: 'Pattern Library, Search & Public Patterns',
         detail:
-          'Use Import File in the top bar (or open Saved Patterns) to upload chart images or multi-page PDF patterns. Every pattern remembers its own counters, cursors, and margin notes.',
+          'Click your active pattern name in the top bar to open the Pattern Library. Search across all available patterns by pattern name or user (@username or display name), switch between My Patterns and Shared & Public, and toggle any pattern you own between Private and Public.',
       },
       {
-        heading: 'Create Custom Grid Patterns',
+        heading: 'Create & Edit Custom Grid Patterns',
         detail:
-          'Click Create Grid in the top bar (or Create Grid Pattern in Saved Patterns) to set grid rows and columns, upload knitting images or choose stitch symbols, click or drag across cells to populate them, overwrite cells anytime, save to your workspace, or export directly as a PDF.',
+          'Click Create Grid to build a custom stitch grid, upload knitting images or pick symbols, paint cells by clicking or dragging, and choose Private or Public visibility. Any custom grid pattern you own can be reopened and modified later with Edit Grid in the Pattern Library or canvas toolbar.',
       },
       {
-        heading: 'Thumbnails & Quick-Switch Toolbar',
+        heading: 'Thumbnails, Quick-Switch Bar & Header Menu',
         detail:
-          'Open Saved Patterns to upload a custom thumbnail image for any pattern and toggle Add to Toolbar on your active projects. Pinned patterns appear along the top Quick-Switch Bar with their thumbnail (or a clean placeholder icon) for instant one-click switching.',
+          'Upload custom thumbnails and pin patterns to the Quick-Switch Bar for one-click switching. On narrower screens, any top bar buttons (Import File, Create Grid, Tutorial, Low Light, Admin, or Account) that do not fit automatically move into the Menu dropdown.',
       },
       {
         heading: 'Zoom, Navigate Pages & Lock Cursors',
@@ -54,7 +54,7 @@ const TUTORIAL_STEPS: TutorialStep[] = [
           'Use the canvas toolbar to zoom in or out, page through multi-page PDFs, and toggle the Lock button whenever you want to keep cursor lines safely in place while knitting.',
       },
     ],
-    tip: 'Click your current pattern name in the top bar anytime to rename, share, delete, or switch between saved patterns.',
+    tip: 'Click your current pattern name in the top bar anytime to search the Pattern Library, toggle Public/Private visibility, or edit saved grid patterns.',
   },
   {
     id: 'counters',
@@ -140,14 +140,14 @@ const TUTORIAL_STEPS: TutorialStep[] = [
           'Changes automatically cache locally on your device immediately and sync to the MySQL server about 2.5 seconds after you pause. If you lose Wi-Fi, Rowline keeps working offline and syncs once you reconnect.',
       },
       {
-        heading: 'Share Patterns with Separate Progress',
+        heading: 'Share Patterns & Public Library',
         detail:
-          'Open Saved Patterns and click Share on any pattern you own to invite collaborators by username. Collaborators share the pattern file while keeping their own independent row/stitch counts, alignment, and margin notes.',
+          'Open the Pattern Library to make a pattern Public for everyone or Share a private pattern with specific collaborators by username. Every knitter keeps their own independent row/stitch counts, cursor alignment, and margin notes.',
       },
       {
         heading: 'Install App & Account Security',
         detail:
-          'Install Rowline onto your home screen or desktop using the Install button, manage your password via your username button, and manage accounts/password resets on /admin (for Administrators).',
+          'Install Rowline onto your home screen or desktop using the Install button, manage your password via your username button (or inside the top Menu on smaller screens), and manage accounts/password resets on /admin (for Administrators).',
       },
     ],
     tip: 'On desktop browsers, the split workspace layout stays active all the way down to narrow 400px windows before switching to the compact mobile bar.',

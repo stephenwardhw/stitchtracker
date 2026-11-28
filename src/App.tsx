@@ -1,18 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  BookOpen,
-  FileDown,
-  FolderOpen,
-  Grid,
   MessageSquareText,
   Minus,
-  Moon,
   Plus,
-  ShieldCheck,
   SlidersHorizontal,
-  Sun,
-  Upload,
-  User,
   X,
 } from 'lucide-react';
 import { AccountSecurityModal } from './components/AccountSecurityModal';
@@ -20,19 +11,23 @@ import { AdminDashboard } from './components/AdminDashboard';
 import { AuthScreen } from './components/AuthScreen';
 import { CounterPanel } from './components/CounterPanel';
 import { ExportPdfModal } from './components/ExportPdfModal';
-import { GridPatternBuilderModal } from './components/GridPatternBuilderModal';
+import {
+  EditableGridPatternInput,
+  GridPatternBuilderModal,
+} from './components/GridPatternBuilderModal';
 import { NotesPanel } from './components/NotesPanel';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PatternCanvas } from './components/PatternCanvas';
 import { ProjectLibraryModal } from './components/ProjectLibraryModal';
-import { PWAInstallButton } from './components/PWAInstallButton';
 import { QuickSwitchToolbar } from './components/QuickSwitchToolbar';
 import { TutorialModal } from './components/TutorialModal';
+import { WorkspaceHeader } from './components/WorkspaceHeader';
 import { useAutoSavePattern } from './hooks/useAutoSavePattern';
 import {
   AuthUser,
   CounterState,
   CursorState,
+  CustomGridData,
   DEFAULT_COUNTER_STATE,
   DEFAULT_CURSOR_STATE,
   PatternNote,
@@ -41,17 +36,18 @@ import {
 import {
   deletePatternOnServer,
   fetchPatternBinary,
+  fetchPatternGridData,
   fetchServerPatterns,
   getSessionStatus,
   logoutAccount,
   ServerPatternSummary,
   setActivePatternOnServer,
   setPinnedPatternsOnServer,
+  updatePatternGridOnServer,
   updatePatternMetaOnServer,
   updatePatternThumbnailOnServer,
   uploadPatternToServer,
 } from './utils/api';
-import { getFormattedBuildInfo } from './utils/buildInfo';
 import { RenderedGridPng } from './utils/gridRenderer';
 import { exportAnnotatedPdf } from './utils/pdfExport';
 import { generateSampleChartBuffer } from './utils/samplePattern';
@@ -123,8 +119,12 @@ function mergeSummaryWithCache(
         : cached?.thumbnailDataUrl ?? null,
     updatedAt: useCachedState ? cached.updatedAt : summary.updatedAt,
     isSample: summary.isSample,
+    isPublic: Boolean(summary.isPublic),
+    hasGridData: Boolean(summary.hasGridData ?? cached?.hasGridData),
+    gridData: cached?.gridData ?? null,
     isOwner: summary.isOwner,
     ownerUsername: summary.ownerUsername,
+    ownerDisplayName: summary.ownerDisplayName || cached?.ownerDisplayName,
     sharedWithUsernames: summary.sharedWithUsernames,
   };
 }
@@ -145,6 +145,8 @@ export default function App() {
   const [mobileSheet, setMobileSheet] = useState<MobileSheet>('none');
   const [isLibraryOpen, setIsLibraryOpen] = useState(false);
   const [isGridBuilderOpen, setIsGridBuilderOpen] = useState(false);
+  const [editingGridPattern, setEditingGridPattern] =
+    useState<EditableGridPatternInput | null>(null);
   const [isTutorialOpen, setIsTutorialOpen] = useState(false);
   const [isAccountOpen, setIsAccountOpen] = useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
@@ -152,7 +154,6 @@ export default function App() {
   const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
   const [isExporting, setIsExporting] = useState(false);
   const [toast, setToast] = useState<{ message: string; tone: 'info' | 'error' } | null>(null);
-  const buildInfo = getFormattedBuildInfo();
 
   const quickUploadRef = useRef<HTMLInputElement>(null);
   const activeProjectIdRef = useRef<string>('');
@@ -385,6 +386,9 @@ export default function App() {
                   return {
                     ...existing,
                     name: summary.name,
+                    isPublic: Boolean(summary.isPublic),
+                    hasGridData: Boolean(summary.hasGridData ?? existing.hasGridData),
+                    ownerDisplayName: summary.ownerDisplayName || existing.ownerDisplayName,
                     thumbnailDataUrl: summary.thumbnailDataUrl ?? null,
                     sharedWithUsernames: summary.sharedWithUsernames,
                   };
@@ -501,11 +505,48 @@ export default function App() {
     showToast(`Saved "${newProject.name}" to your library.`);
   };
 
+  const handleOpenEditGrid = async (id: string) => {
+    const user = currentUserRef.current;
+    if (!user) return;
+    const target = projects.find((p) => p.id === id);
+    if (!target) {
+      throw new Error('Pattern not found.');
+    }
+    if (target.isOwner === false) {
+      throw new Error('Only the pattern owner can edit this custom grid pattern.');
+    }
+
+    let gridData: CustomGridData | null = target.gridData || null;
+    if (!gridData) {
+      gridData = await fetchPatternGridData(id);
+      setProjects((prev) =>
+        prev.map((p) => {
+          if (p.id !== id) return p;
+          const updated = { ...p, gridData, hasGridData: true };
+          cacheProjectForUser(user.id, updated).catch(() => {});
+          return updated;
+        })
+      );
+    }
+
+    setEditingGridPattern({
+      id: target.id,
+      title: target.name,
+      isPublic: Boolean(target.isPublic),
+      gridData,
+    });
+    setIsLibraryOpen(false);
+    setIsGridBuilderOpen(true);
+  };
+
   const handleSaveGridPattern = async (
     rendered: RenderedGridPng,
     title: string,
     rows: number,
-    cols: number
+    cols: number,
+    gridData: CustomGridData,
+    isPublic: boolean,
+    editingPatternId?: string
   ) => {
     const user = currentUserRef.current;
     if (!user) {
@@ -513,6 +554,55 @@ export default function App() {
     }
 
     const cleanName = title.trim() || 'Custom Grid Pattern';
+
+    if (editingPatternId) {
+      const res = await updatePatternGridOnServer(editingPatternId, {
+        name: cleanName,
+        fileData: rendered.buffer,
+        gridData,
+        isPublic,
+      });
+
+      let updatedProject: PatternProject | null = null;
+      setProjects((prev) =>
+        prev.map((p) => {
+          if (p.id !== editingPatternId) return p;
+          updatedProject = {
+            ...p,
+            name: res.name,
+            fileData: rendered.buffer,
+            gridData,
+            hasGridData: true,
+            isPublic: res.isPublic,
+            cursor: {
+              ...p.cursor,
+              stepXPercent: rendered.stepXPercent,
+              stepYPercent: rendered.stepYPercent,
+              bandHeightPercent: rendered.stepYPercent,
+              bandWidthPercent: rendered.stepXPercent,
+            },
+            counters: {
+              ...p.counters,
+              targetRows: rows,
+              targetStitches: cols,
+            },
+            updatedAt: res.updatedAt,
+          };
+          return updatedProject;
+        })
+      );
+      if (updatedProject) {
+        await cacheProjectForUser(user.id, updatedProject);
+      }
+      setEditingGridPattern(null);
+      setActiveProjectId(editingPatternId);
+      setStoredActiveProjectId(user.id, editingPatternId);
+      setIsCalibratingBox(false);
+      markSynced();
+      showToast(`Updated "${cleanName}" (${rows}×${cols} grid).`);
+      return;
+    }
+
     const initialCursor: CursorState = {
       ...DEFAULT_CURSOR_STATE,
       xPercent: rendered.startXPercent,
@@ -543,15 +633,21 @@ export default function App() {
       cursor: initialCursor,
       counters: initialCounters,
       notes: [],
+      isPublic,
+      gridData,
     });
 
     const newProject: PatternProject = {
       ...mergeSummaryWithCache(serverMeta, undefined),
       fileData: rendered.buffer,
+      gridData,
+      hasGridData: true,
+      isPublic,
     };
 
     await cacheProjectForUser(user.id, newProject);
     setProjects((prev) => [newProject, ...prev]);
+    setEditingGridPattern(null);
     setActiveProjectId(newProject.id);
     setStoredActiveProjectId(user.id, newProject.id);
     setActiveNoteId(null);
@@ -598,6 +694,25 @@ export default function App() {
         cacheProjectForUser(user.id, updated).catch(() => {});
         return updated;
       })
+    );
+  };
+
+  const handleTogglePublic = async (id: string, nextIsPublic: boolean) => {
+    const user = currentUserRef.current;
+    if (!user) return;
+    const res = await updatePatternMetaOnServer(id, { isPublic: nextIsPublic });
+    setProjects((prev) =>
+      prev.map((p) => {
+        if (p.id !== id) return p;
+        const updated = { ...p, isPublic: res.isPublic, updatedAt: res.updatedAt };
+        cacheProjectForUser(user.id, updated).catch(() => {});
+        return updated;
+      })
+    );
+    showToast(
+      res.isPublic
+        ? 'Pattern is now Public — any user can view and track it.'
+        : 'Pattern is now Private.'
     );
   };
 
@@ -953,121 +1068,24 @@ export default function App() {
         className="hidden"
       />
 
-      {/* Top Navigation Bar — 3-Zone Contract */}
-      <header className="h-12 sm:h-14 px-2.5 sm:px-6 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-2 sm:gap-6 shrink-0">
-        {/* Zone 1: Single-line brand wordmark + build metadata */}
-        <div className="flex items-baseline gap-2 min-w-0 shrink-0">
-          <a
-            href="/"
-            onClick={(e) => e.preventDefault()}
-            className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0"
-          >
-            Rowline
-          </a>
-          <span
-            title={
-              buildInfo.isoTime
-                ? `Build ${buildInfo.buildNumber} · ${buildInfo.isoTime}`
-                : `Build ${buildInfo.buildNumber}`
-            }
-            className="text-[11px] font-mono-tabular text-slate-400 dark:text-slate-500 whitespace-nowrap shrink-0"
-          >
-            {buildInfo.buildLabel}
-            {buildInfo.formattedTime && (
-              <span className="hidden md:inline"> · {buildInfo.formattedTime}</span>
-            )}
-          </span>
-        </div>
-
-        {/* Zone 2: Clean single-line workspace links */}
-        <nav aria-label="Workspace actions" className="flex items-center gap-2 sm:gap-5 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 min-w-0">
-          <button
-            type="button"
-            onClick={() => setIsLibraryOpen(true)}
-            className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer max-w-[92px] sm:max-w-[200px]"
-            title={`Switch pattern (${activeProject.name})`}
-          >
-            <FolderOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-            <span className="truncate">{activeProject.name}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => quickUploadRef.current?.click()}
-            className="hidden sm:inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Upload className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Import File</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setIsGridBuilderOpen(true)}
-            title="Create a new grid pattern from knitting images or stitch symbols"
-            className="hidden sm:inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Grid className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Create Grid</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setIsTutorialOpen(true)}
-            title="Open Rowline user guide"
-            aria-label="Open Rowline tutorial"
-            className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
-            <span className="hidden sm:inline">Tutorial</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-            aria-label={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
-            className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            {theme === 'light' ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
-            <span className="hidden lg:inline">{theme === 'light' ? 'Low Light' : 'Daylight'}</span>
-          </button>
-
-          {currentUser.role === 'admin' && (
-            <button
-              type="button"
-              onClick={() => void navigateTo('/admin')}
-              className="hidden sm:inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Admin</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            onClick={() => setIsAccountOpen(true)}
-            title={`Account settings for @${currentUser.username}`}
-            className="hidden lg:inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <User className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>@{currentUser.username}</span>
-          </button>
-        </nav>
-
-        {/* Zone 3: Install App + Primary Export CTA */}
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          <PWAInstallButton />
-          <button
-            type="button"
-            onClick={handleExportPdf}
-            disabled={isExporting}
-            className="inline-flex items-center gap-1.5 min-h-[36px] sm:min-h-[40px] px-2.5 sm:px-4 py-1.5 rounded-lg bg-[#0F5C6E] hover:bg-[#0D4B59] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-          >
-            <FileDown className="w-3.5 h-3.5" aria-hidden="true" />
-            <span className="hidden sm:inline">{isExporting ? 'Exporting...' : 'Export PDF'}</span>
-            <span className="sm:hidden">{isExporting ? '...' : 'PDF'}</span>
-          </button>
-        </div>
-      </header>
+      {/* Responsive Top Navigation Bar — auto-collapses actions into Menu when space is tight */}
+      <WorkspaceHeader
+        activeProjectName={activeProject.name}
+        currentUser={currentUser}
+        theme={theme}
+        isExporting={isExporting}
+        onOpenLibrary={() => setIsLibraryOpen(true)}
+        onImportFile={() => quickUploadRef.current?.click()}
+        onOpenGridBuilder={() => {
+          setEditingGridPattern(null);
+          setIsGridBuilderOpen(true);
+        }}
+        onOpenTutorial={() => setIsTutorialOpen(true)}
+        onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+        onOpenAdmin={() => void navigateTo('/admin')}
+        onOpenAccount={() => setIsAccountOpen(true)}
+        onExportPdf={handleExportPdf}
+      />
 
       {/* Top Quick-Switch Pattern Thumbnail Toolbar */}
       <QuickSwitchToolbar
@@ -1101,6 +1119,15 @@ export default function App() {
               notes={activeProject.notes}
               activeNoteId={activeNoteId}
               isCalibratingBox={isCalibratingBox}
+              canEditGrid={Boolean(activeProject.isOwner !== false && activeProject.hasGridData)}
+              onEditGrid={() => {
+                void handleOpenEditGrid(activeProject.id).catch((err) => {
+                  showToast(
+                    err instanceof Error ? err.message : 'Unable to open grid pattern editor.',
+                    'error'
+                  );
+                });
+              }}
               onCalibratingBoxChange={setIsCalibratingBox}
               onPageCountDetected={handlePageCountDetected}
               onPageChange={handlePageChange}
@@ -1395,11 +1422,14 @@ export default function App() {
         onSelectProject={handleSelectProject}
         onUploadFile={handleUploadFile}
         onOpenGridBuilder={() => {
+          setEditingGridPattern(null);
           setIsLibraryOpen(false);
           setIsGridBuilderOpen(true);
         }}
+        onEditGridPattern={handleOpenEditGrid}
         onDeleteProject={handleDeleteProject}
         onRenameProject={handleRenameProject}
+        onTogglePublic={handleTogglePublic}
         onUpdateSharing={handleUpdateSharing}
         onUpdateThumbnail={handleUpdateThumbnail}
         onTogglePinPattern={handleTogglePinPattern}
@@ -1412,7 +1442,11 @@ export default function App() {
       {/* Custom Grid Knitting Pattern Builder */}
       <GridPatternBuilderModal
         isOpen={isGridBuilderOpen}
-        onClose={() => setIsGridBuilderOpen(false)}
+        initialPattern={editingGridPattern}
+        onClose={() => {
+          setIsGridBuilderOpen(false);
+          setEditingGridPattern(null);
+        }}
         onSaveToWorkspace={handleSaveGridPattern}
         onPdfExported={(fileName) => showToast(`Exported ${fileName}.`)}
       />

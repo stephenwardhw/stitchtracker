@@ -3,6 +3,7 @@ import {
   AuthUser,
   CounterState,
   CursorState,
+  CustomGridData,
   PatternNote,
   PatternSourceType,
   UserRole,
@@ -15,8 +16,11 @@ export interface ServerPatternSummary {
   mimeType: string;
   pageCount: number;
   thumbnailDataUrl?: string | null;
+  hasGridData?: boolean;
+  isPublic?: boolean;
   isOwner: boolean;
   ownerUsername: string;
+  ownerDisplayName?: string;
   sharedWithUsernames: string[];
   isSample?: boolean;
   currentPage: number;
@@ -290,6 +294,8 @@ export async function uploadPatternToServer(payload: {
   counters: CounterState;
   notes: PatternNote[];
   isSample?: boolean;
+  isPublic?: boolean;
+  gridData?: CustomGridData | null;
 }): Promise<ServerPatternSummary> {
   const data = await apiFetch<{ pattern: ServerPatternSummary }>('/api/patterns', {
     method: 'POST',
@@ -305,9 +311,49 @@ export async function uploadPatternToServer(payload: {
       counters: payload.counters,
       notes: payload.notes,
       isSample: payload.isSample,
+      isPublic: payload.isPublic,
+      gridData: payload.gridData ?? null,
     }),
   });
   return data.pattern;
+}
+
+export async function fetchPatternGridData(patternId: string): Promise<CustomGridData> {
+  const data = await apiFetch<{ gridData: CustomGridData }>(
+    `/api/patterns/${encodeURIComponent(patternId)}/grid`
+  );
+  return data.gridData;
+}
+
+export async function updatePatternGridOnServer(
+  patternId: string,
+  payload: {
+    name: string;
+    fileData: ArrayBuffer;
+    gridData: CustomGridData;
+    isPublic?: boolean;
+  }
+): Promise<{
+  name: string;
+  isPublic: boolean;
+  hasGridData: boolean;
+  updatedAt: number;
+}> {
+  return apiFetch<{
+    ok: boolean;
+    name: string;
+    isPublic: boolean;
+    hasGridData: boolean;
+    updatedAt: number;
+  }>(`/api/patterns/${encodeURIComponent(patternId)}/grid`, {
+    method: 'PUT',
+    body: JSON.stringify({
+      name: payload.name,
+      fileDataBase64: arrayBufferToBase64(payload.fileData),
+      gridData: payload.gridData,
+      isPublic: payload.isPublic,
+    }),
+  });
 }
 
 export async function savePatternStateToServer(
@@ -333,15 +379,18 @@ export async function savePatternStateToServer(
 
 export async function updatePatternMetaOnServer(
   patternId: string,
-  patch: { name?: string; sharedWithUsernames?: string[] }
-): Promise<{ name: string; sharedWithUsernames: string[]; updatedAt: number }> {
-  return apiFetch<{ ok: boolean; name: string; sharedWithUsernames: string[]; updatedAt: number }>(
-    `/api/patterns/${encodeURIComponent(patternId)}`,
-    {
-      method: 'PATCH',
-      body: JSON.stringify(patch),
-    }
-  );
+  patch: { name?: string; sharedWithUsernames?: string[]; isPublic?: boolean }
+): Promise<{ name: string; sharedWithUsernames: string[]; isPublic: boolean; updatedAt: number }> {
+  return apiFetch<{
+    ok: boolean;
+    name: string;
+    sharedWithUsernames: string[];
+    isPublic: boolean;
+    updatedAt: number;
+  }>(`/api/patterns/${encodeURIComponent(patternId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch),
+  });
 }
 
 export async function updatePatternThumbnailOnServer(

@@ -14,6 +14,7 @@ import {
   MessageSquareText,
   MoveHorizontal,
   MoveVertical,
+  Pencil,
   Unlock,
   ZoomIn,
   ZoomOut,
@@ -41,6 +42,8 @@ interface PatternCanvasProps {
   notes: PatternNote[];
   activeNoteId: string | null;
   isCalibratingBox: boolean;
+  canEditGrid?: boolean;
+  onEditGrid?: () => void;
   onCalibratingBoxChange: (active: boolean) => void;
   onPageCountDetected: (count: number) => void;
   onPageChange: (page: number) => void;
@@ -113,6 +116,8 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
   notes,
   activeNoteId,
   isCalibratingBox,
+  canEditGrid = false,
+  onEditGrid,
   onCalibratingBoxChange,
   onPageCountDetected,
   onPageChange,
@@ -568,6 +573,18 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
             {cursor.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
             <span>{cursor.locked ? 'Locked' : 'Lock'}</span>
           </button>
+
+          {canEditGrid && onEditGrid && (
+            <button
+              type="button"
+              onClick={onEditGrid}
+              title="Reopen and edit this custom grid pattern"
+              className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-semibold rounded-lg border border-[#0F5C6E]/35 bg-white dark:bg-slate-800 text-[#0F5C6E] dark:text-sky-300 hover:bg-[#0F5C6E]/8 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Edit Grid</span>
+            </button>
+          )}
 
           <span
             className="pl-1 text-[11px] font-mono-tabular text-slate-400 dark:text-slate-500 whitespace-nowrap select-none"

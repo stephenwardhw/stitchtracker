@@ -8,6 +8,8 @@ import type {
   CounterState,
   CursorColor,
   CursorState,
+  CustomGridData,
+  CustomGridStampData,
   ExtraCounterColor,
   ExtraCounterItem,
   PatternNote,
@@ -32,10 +34,12 @@ import {
   listAdminUsersWithStats,
   listUserDirectory,
   readPatternBinary,
+  readPatternGridData,
   saveUserPatternState,
   saveUserResetToken,
   setUserLastActivePattern,
   setUserPinnedPatterns,
+  updatePatternGridContent,
   updatePatternMetadata,
   updatePatternThumbnail,
   updateUserPasswordAndBumpVersion,
@@ -387,6 +391,78 @@ function sanitizeThumbnailDataUrl(raw: unknown): { ok: true; value: string | nul
     return { ok: false, error: 'Thumbnail image must be smaller than 350 KB.' };
   }
   return { ok: true, value: `data:image/${subtype};base64,${buf.toString('base64')}` };
+}
+
+const MAX_GRID_DATA_BYTES = 2 * 1024 * 1024; // 2 MB
+
+function sanitizeGridData(
+  raw: unknown
+): { ok: true; value: CustomGridData | null } | { ok: false; error: string } {
+  if (raw === null || raw === undefined) {
+    return { ok: true, value: null };
+  }
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: 'Grid pattern data must be an object.' };
+  }
+  const obj = raw as Record<string, unknown>;
+  const rows = Math.round(clampNum(obj.rows, 1, 80, 0));
+  const cols = Math.round(clampNum(obj.cols, 1, 60, 0));
+  if (rows < 1 || rows > 80 || cols < 1 || cols > 60) {
+    return { ok: false, error: 'Grid dimensions must be between 1×1 and 80×60.' };
+  }
+
+  const showNumbers = obj.showNumbers !== false;
+  const customStamps: CustomGridStampData[] = [];
+  if (Array.isArray(obj.customStamps)) {
+    for (const entry of obj.customStamps.slice(0, 64)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const item = entry as Record<string, unknown>;
+      const id = typeof item.id === 'string' ? item.id.trim().slice(0, 80) : '';
+      const name = typeof item.name === 'string' ? item.name.trim().slice(0, 48) : 'Stitch Image';
+      if (!id || typeof item.dataUrl !== 'string') continue;
+      const imgCheck = sanitizeThumbnailDataUrl(item.dataUrl);
+      if (!imgCheck.ok || !imgCheck.value) {
+        return { ok: false, error: `Invalid uploaded stitch image "${name || id}".` };
+      }
+      customStamps.push({
+        id,
+        name: name || 'Stitch Image',
+        dataUrl: imgCheck.value,
+        isBuiltin: false,
+      });
+    }
+  }
+
+  const cleanCells: Record<string, string> = {};
+  if (obj.cells && typeof obj.cells === 'object' && !Array.isArray(obj.cells)) {
+    const entries = Object.entries(obj.cells as Record<string, unknown>).slice(0, rows * cols);
+    for (const [key, val] of entries) {
+      if (typeof val !== 'string' || !val.trim()) continue;
+      const match = /^(\d+),(\d+)$/.exec(key);
+      if (!match) continue;
+      const r = Number(match[1]);
+      const c = Number(match[2]);
+      if (r >= 0 && r < rows && c >= 0 && c < cols) {
+        cleanCells[`${r},${c}`] = val.trim().slice(0, 80);
+      }
+    }
+  }
+
+  const sanitized: CustomGridData = {
+    version: 1,
+    rows,
+    cols,
+    showNumbers,
+    cells: cleanCells,
+    customStamps,
+  };
+
+  const jsonLen = Buffer.byteLength(JSON.stringify(sanitized), 'utf8');
+  if (jsonLen > MAX_GRID_DATA_BYTES) {
+    return { ok: false, error: 'Custom grid data exceeds 2 MB limit.' };
+  }
+
+  return { ok: true, value: sanitized };
 }
 
 function publicUser(user: UserRecord) {
@@ -974,31 +1050,42 @@ async function createApp() {
       const rows = await listAccessiblePatternsForUser(currentUser.id);
 
       const patterns = rows
-        .map(({ pattern: p, ownerUsername, sharedWithUsernames, state: savedState }) => {
-          const rawState = savedState || defaultStateForUser(currentUser.id, p);
-          const state = {
-            ...rawState,
-            cursor: sanitizeCursor(rawState.cursor, DEFAULT_CURSOR),
-            counters: sanitizeCounters(rawState.counters, DEFAULT_COUNTERS),
-          };
-          return {
-            id: p.id,
-            name: p.name,
-            sourceType: p.sourceType,
-            mimeType: p.mimeType,
-            pageCount: p.pageCount,
-            thumbnailDataUrl: p.thumbnailDataUrl || null,
-            isOwner: p.ownerId === currentUser.id,
+        .map(
+          ({
+            pattern: p,
             ownerUsername,
+            ownerDisplayName,
             sharedWithUsernames,
-            isSample: Boolean(p.isSample),
-            currentPage: state.currentPage,
-            cursor: state.cursor,
-            counters: state.counters,
-            notes: state.notes,
-            updatedAt: Math.max(p.updatedAt, state.updatedAt),
-          };
-        })
+            state: savedState,
+          }) => {
+            const rawState = savedState || defaultStateForUser(currentUser.id, p);
+            const state = {
+              ...rawState,
+              cursor: sanitizeCursor(rawState.cursor, DEFAULT_CURSOR),
+              counters: sanitizeCounters(rawState.counters, DEFAULT_COUNTERS),
+            };
+            return {
+              id: p.id,
+              name: p.name,
+              sourceType: p.sourceType,
+              mimeType: p.mimeType,
+              pageCount: p.pageCount,
+              thumbnailDataUrl: p.thumbnailDataUrl || null,
+              hasGridData: Boolean(p.hasGridData),
+              isPublic: Boolean(p.isPublic),
+              isOwner: p.ownerId === currentUser.id,
+              ownerUsername,
+              ownerDisplayName: ownerDisplayName || ownerUsername,
+              sharedWithUsernames,
+              isSample: Boolean(p.isSample),
+              currentPage: state.currentPage,
+              cursor: state.cursor,
+              counters: state.counters,
+              notes: state.notes,
+              updatedAt: Math.max(p.updatedAt, state.updatedAt),
+            };
+          }
+        )
         .sort((a, b) => b.updatedAt - a.updatedAt);
 
       const accessibleSet = new Set(patterns.map((p) => p.id));
@@ -1069,6 +1156,15 @@ async function createApp() {
         return;
       }
 
+      const gridCheck = sanitizeGridData(req.body?.gridData);
+      if (!gridCheck.ok) {
+        res.status(400).json({ error: gridCheck.error });
+        return;
+      }
+
+      const isPublic = Boolean(req.body?.isPublic);
+      const gridDataJson = gridCheck.value ? JSON.stringify(gridCheck.value) : null;
+
       const meta: PatternMetadataRecord = {
         id: patternId,
         ownerId: currentUser.id,
@@ -1077,6 +1173,8 @@ async function createApp() {
         mimeType: safeMimeType,
         pageCount,
         thumbnailDataUrl: thumbCheck.value,
+        hasGridData: Boolean(gridCheck.value),
+        isPublic,
         sharedWithUserIds: [],
         isSample: Boolean(req.body?.isSample),
         createdAt: now,
@@ -1102,7 +1200,7 @@ async function createApp() {
         updatedAt: now,
       };
 
-      await createPatternWithState(meta, fileBuf, initialState);
+      await createPatternWithState(meta, fileBuf, initialState, gridDataJson);
 
       res.status(201).json({
         pattern: {
@@ -1112,8 +1210,11 @@ async function createApp() {
           mimeType: meta.mimeType,
           pageCount: meta.pageCount,
           thumbnailDataUrl: meta.thumbnailDataUrl || null,
+          hasGridData: Boolean(meta.hasGridData),
+          isPublic: Boolean(meta.isPublic),
           isOwner: true,
           ownerUsername: currentUser.username,
+          ownerDisplayName: currentUser.displayName,
           sharedWithUsernames: [],
           isSample: Boolean(meta.isSample),
           currentPage: initialState.currentPage,
@@ -1234,18 +1335,109 @@ async function createApp() {
         nextSharedIds = resolvedIds;
       }
 
+      const nextIsPublic =
+        typeof req.body?.isPublic === 'boolean' ? req.body.isPublic : undefined;
+
       const now = Date.now();
       const sharedWithUsernames = await updatePatternMetadata(
         patternId,
         nextName,
         nextSharedIds,
+        nextIsPublic,
         now
       );
 
       res.json({
         ok: true,
         name: nextName,
+        isPublic: typeof nextIsPublic === 'boolean' ? nextIsPublic : Boolean(pattern.isPublic),
         sharedWithUsernames,
+        updatedAt: now,
+      });
+    })
+  );
+
+  // Fetch editable custom grid specification (for accessible custom grid patterns)
+  app.get(
+    '/api/patterns/:id/grid',
+    requireAuth,
+    asyncRoute(async (req: AuthedRequest, res) => {
+      const currentUser = req.authUser!;
+      const patternId = String(req.params.id || '');
+      const accessible = await getAccessiblePatternForUser(patternId, currentUser.id);
+      if (!accessible) {
+        res.status(404).json({ error: 'Pattern not found' });
+        return;
+      }
+
+      const gridData = await readPatternGridData(patternId);
+      if (!gridData) {
+        res.status(404).json({ error: 'Editable grid data is not available for this pattern.' });
+        return;
+      }
+
+      res.json({ gridData });
+    })
+  );
+
+  // Save edits to an owned custom grid pattern (updates PNG chart + saved grid specification)
+  app.put(
+    '/api/patterns/:id/grid',
+    requireAuth,
+    asyncRoute(async (req: AuthedRequest, res) => {
+      const currentUser = req.authUser!;
+      const patternId = String(req.params.id || '');
+      const pattern = await getPatternMetaById(patternId);
+      if (!pattern) {
+        res.status(404).json({ error: 'Pattern not found' });
+        return;
+      }
+      if (pattern.ownerId !== currentUser.id) {
+        res.status(403).json({ error: 'Only the pattern owner can edit this custom pattern.' });
+        return;
+      }
+
+      const nextName =
+        typeof req.body?.name === 'string' && req.body.name.trim()
+          ? req.body.name.trim().slice(0, 120)
+          : pattern.name;
+      const fileDataBase64 =
+        typeof req.body?.fileDataBase64 === 'string' ? req.body.fileDataBase64 : '';
+      if (!fileDataBase64) {
+        res.status(400).json({ error: 'Rendered pattern image data is required.' });
+        return;
+      }
+      const fileBuf = Buffer.from(fileDataBase64, 'base64');
+      if (fileBuf.length === 0 || fileBuf.length > MAX_UPLOAD_BYTES) {
+        res.status(400).json({ error: 'Pattern image must be between 1 byte and 25 MB.' });
+        return;
+      }
+
+      const gridCheck = sanitizeGridData(req.body?.gridData);
+      if (!gridCheck.ok || !gridCheck.value) {
+        res.status(400).json({
+          error: !gridCheck.ok ? gridCheck.error : 'Grid pattern specification is required.',
+        });
+        return;
+      }
+
+      const nextIsPublic =
+        typeof req.body?.isPublic === 'boolean' ? req.body.isPublic : undefined;
+      const now = Date.now();
+      await updatePatternGridContent(
+        patternId,
+        nextName,
+        fileBuf,
+        JSON.stringify(gridCheck.value),
+        nextIsPublic,
+        now
+      );
+
+      res.json({
+        ok: true,
+        name: nextName,
+        isPublic: typeof nextIsPublic === 'boolean' ? nextIsPublic : Boolean(pattern.isPublic),
+        hasGridData: true,
         updatedAt: now,
       });
     })
@@ -1315,11 +1507,16 @@ async function createApp() {
         return;
       }
 
-      await deleteOrLeavePattern(
-        patternId,
-        currentUser.id,
-        accessible.pattern.ownerId === currentUser.id
-      );
+      const isOwner = accessible.pattern.ownerId === currentUser.id;
+      const isCollaborator = accessible.pattern.sharedWithUserIds.includes(currentUser.id);
+      if (!isOwner && !isCollaborator) {
+        res.status(403).json({
+          error: 'Public patterns owned by other users cannot be deleted from your library.',
+        });
+        return;
+      }
+
+      await deleteOrLeavePattern(patternId, currentUser.id, isOwner);
       res.json({ ok: true });
     })
   );

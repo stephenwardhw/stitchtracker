@@ -26,10 +26,13 @@ CREATE TABLE IF NOT EXISTS `patterns` (
   `mime_type` VARCHAR(128) NOT NULL,
   `page_count` INT NOT NULL DEFAULT 1,
   `thumbnail_data_url` MEDIUMTEXT NULL,
+  `grid_data_json` LONGTEXT NULL,
+  `is_public` TINYINT(1) NOT NULL DEFAULT 0,
   `is_sample` TINYINT(1) NOT NULL DEFAULT 0,
   `created_at` BIGINT NOT NULL,
   `updated_at` BIGINT NOT NULL,
   INDEX `idx_patterns_owner` (`owner_id`),
+  INDEX `idx_patterns_public` (`is_public`),
   CONSTRAINT `fk_patterns_owner`
     FOREIGN KEY (`owner_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

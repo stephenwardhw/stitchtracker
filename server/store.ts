@@ -5,6 +5,7 @@ import type {
   AdminUserSummary,
   CounterState,
   CursorState,
+  CustomGridData,
   PatternNote,
   PatternSourceType,
   UserRole,
@@ -32,6 +33,8 @@ export interface PatternMetadataRecord {
   mimeType: string;
   pageCount: number;
   thumbnailDataUrl?: string | null;
+  hasGridData?: boolean;
+  isPublic?: boolean;
   sharedWithUserIds: string[];
   isSample?: boolean;
   createdAt: number;
@@ -51,6 +54,7 @@ export interface UserPatternStateRecord {
 export interface AccessiblePatternRow {
   pattern: PatternMetadataRecord;
   ownerUsername: string;
+  ownerDisplayName: string;
   sharedWithUsernames: string[];
   state: UserPatternStateRecord | null;
 }
@@ -197,10 +201,13 @@ async function createSchemaTables(dbPool: Pool): Promise<void> {
       mime_type VARCHAR(128) NOT NULL,
       page_count INT NOT NULL DEFAULT 1,
       thumbnail_data_url MEDIUMTEXT NULL,
+      grid_data_json LONGTEXT NULL,
+      is_public TINYINT(1) NOT NULL DEFAULT 0,
       is_sample TINYINT(1) NOT NULL DEFAULT 0,
       created_at BIGINT NOT NULL,
       updated_at BIGINT NOT NULL,
       INDEX idx_patterns_owner (owner_id),
+      INDEX idx_patterns_public (is_public),
       CONSTRAINT fk_patterns_owner
         FOREIGN KEY (owner_id) REFERENCES users (id) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
@@ -247,6 +254,8 @@ async function createSchemaTables(dbPool: Pool): Promise<void> {
 
   await ensureColumnExists(dbPool, 'users', 'pinned_pattern_ids', 'JSON NULL');
   await ensureColumnExists(dbPool, 'patterns', 'thumbnail_data_url', 'MEDIUMTEXT NULL');
+  await ensureColumnExists(dbPool, 'patterns', 'grid_data_json', 'LONGTEXT NULL');
+  await ensureColumnExists(dbPool, 'patterns', 'is_public', 'TINYINT(1) NOT NULL DEFAULT 0');
 }
 
 async function ensureColumnExists(
@@ -842,10 +851,13 @@ export async function listAccessiblePatternsForUser(userId: string): Promise<Acc
         p.mime_type,
         p.page_count,
         p.thumbnail_data_url,
+        (p.grid_data_json IS NOT NULL) AS has_grid_data,
+        p.is_public,
         p.is_sample,
         p.created_at,
         p.updated_at,
         owner_u.username AS owner_username,
+        owner_u.display_name AS owner_display_name,
         ups.current_page,
         ups.cursor_json,
         ups.counters_json,
@@ -857,7 +869,7 @@ export async function listAccessiblePatternsForUser(userId: string): Promise<Acc
          ON ps_self.pattern_id = p.id AND ps_self.user_id = ?
        LEFT JOIN user_pattern_states ups
          ON ups.pattern_id = p.id AND ups.user_id = ?
-       WHERE (p.owner_id = ? OR ps_self.user_id IS NOT NULL)
+       WHERE (p.owner_id = ? OR ps_self.user_id IS NOT NULL OR p.is_public = 1)
          AND p.source_type IN ('pdf', 'image')`,
       [userId, userId, userId]
     );
@@ -914,12 +926,15 @@ export async function listAccessiblePatternsForUser(userId: string): Promise<Acc
             typeof row.thumbnail_data_url === 'string' && row.thumbnail_data_url.length > 0
               ? row.thumbnail_data_url
               : null,
+          hasGridData: Boolean(row.has_grid_data),
+          isPublic: Boolean(row.is_public),
           sharedWithUserIds: shareIdsByPattern.get(pid) ?? [],
           isSample: Boolean(row.is_sample),
           createdAt: Number(row.created_at),
           updatedAt: Number(row.updated_at),
         },
         ownerUsername: String(row.owner_username),
+        ownerDisplayName: String(row.owner_display_name || row.owner_username),
         sharedWithUsernames: shareNamesByPattern.get(pid) ?? [],
         state,
       };
@@ -947,6 +962,8 @@ export async function getAccessiblePatternForUser(
         p.mime_type,
         p.page_count,
         p.thumbnail_data_url,
+        (p.grid_data_json IS NOT NULL) AS has_grid_data,
+        p.is_public,
         p.is_sample,
         p.created_at,
         p.updated_at,
@@ -960,7 +977,7 @@ export async function getAccessiblePatternForUser(
          ON ps.pattern_id = p.id AND ps.user_id = ?
        LEFT JOIN user_pattern_states ups
          ON ups.pattern_id = p.id AND ups.user_id = ?
-       WHERE p.id = ? AND (p.owner_id = ? OR ps.user_id IS NOT NULL)
+       WHERE p.id = ? AND (p.owner_id = ? OR ps.user_id IS NOT NULL OR p.is_public = 1)
          AND p.source_type IN ('pdf', 'image')
        LIMIT 1`,
       [userId, userId, patternId, userId]
@@ -986,6 +1003,8 @@ export async function getAccessiblePatternForUser(
           typeof row.thumbnail_data_url === 'string' && row.thumbnail_data_url.length > 0
             ? row.thumbnail_data_url
             : null,
+        hasGridData: Boolean(row.has_grid_data),
+        isPublic: Boolean(row.is_public),
         sharedWithUserIds: shareRows.map((r) => String(r.user_id)),
         isSample: Boolean(row.is_sample),
         createdAt: Number(row.created_at),
@@ -1012,7 +1031,11 @@ export async function getPatternMetaById(patternId: string): Promise<PatternMeta
   try {
     const db = await getPool();
     const [rows] = await db.execute<RowDataPacket[]>(
-      `SELECT * FROM patterns WHERE id = ? LIMIT 1`,
+      `SELECT
+        id, owner_id, name, source_type, mime_type, page_count,
+        thumbnail_data_url, (grid_data_json IS NOT NULL) AS has_grid_data,
+        is_public, is_sample, created_at, updated_at
+       FROM patterns WHERE id = ? LIMIT 1`,
       [patternId]
     );
     if (rows.length === 0) return null;
@@ -1032,6 +1055,8 @@ export async function getPatternMetaById(patternId: string): Promise<PatternMeta
         typeof row.thumbnail_data_url === 'string' && row.thumbnail_data_url.length > 0
           ? row.thumbnail_data_url
           : null,
+      hasGridData: Boolean(row.has_grid_data),
+      isPublic: Boolean(row.is_public),
       sharedWithUserIds: shareRows.map((r) => String(r.user_id)),
       isSample: Boolean(row.is_sample),
       createdAt: Number(row.created_at),
@@ -1042,10 +1067,25 @@ export async function getPatternMetaById(patternId: string): Promise<PatternMeta
   }
 }
 
+export async function readPatternGridData(patternId: string): Promise<CustomGridData | null> {
+  try {
+    const db = await getPool();
+    const [rows] = await db.execute<RowDataPacket[]>(
+      `SELECT grid_data_json FROM patterns WHERE id = ? LIMIT 1`,
+      [patternId]
+    );
+    if (rows.length === 0 || !rows[0].grid_data_json) return null;
+    return parseJsonCol<CustomGridData | null>(rows[0].grid_data_json, null);
+  } catch (err) {
+    wrapDbError(err, 'readPatternGridData');
+  }
+}
+
 export async function createPatternWithState(
   meta: PatternMetadataRecord,
   fileBuf: Buffer,
-  initialState: UserPatternStateRecord
+  initialState: UserPatternStateRecord,
+  gridDataJson: string | null = null
 ): Promise<void> {
   try {
     const db = await getPool();
@@ -1054,8 +1094,8 @@ export async function createPatternWithState(
       await conn.beginTransaction();
       await conn.execute(
         `INSERT INTO patterns (
-          id, owner_id, name, source_type, mime_type, page_count, thumbnail_data_url, is_sample, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          id, owner_id, name, source_type, mime_type, page_count, thumbnail_data_url, grid_data_json, is_public, is_sample, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           meta.id,
           meta.ownerId,
@@ -1064,6 +1104,8 @@ export async function createPatternWithState(
           meta.mimeType,
           meta.pageCount,
           meta.thumbnailDataUrl ?? null,
+          gridDataJson,
+          meta.isPublic ? 1 : 0,
           meta.isSample ? 1 : 0,
           meta.createdAt,
           meta.updatedAt,
@@ -1177,6 +1219,7 @@ export async function updatePatternMetadata(
   patternId: string,
   nextName: string,
   nextSharedUserIds: string[] | null,
+  nextIsPublic: boolean | undefined,
   updatedAt: number
 ): Promise<string[]> {
   try {
@@ -1184,10 +1227,17 @@ export async function updatePatternMetadata(
     const conn = await db.getConnection();
     try {
       await conn.beginTransaction();
-      await conn.execute(
-        `UPDATE patterns SET name = ?, updated_at = ? WHERE id = ?`,
-        [nextName, updatedAt, patternId]
-      );
+      if (typeof nextIsPublic === 'boolean') {
+        await conn.execute(
+          `UPDATE patterns SET name = ?, is_public = ?, updated_at = ? WHERE id = ?`,
+          [nextName, nextIsPublic ? 1 : 0, updatedAt, patternId]
+        );
+      } else {
+        await conn.execute(
+          `UPDATE patterns SET name = ?, updated_at = ? WHERE id = ?`,
+          [nextName, updatedAt, patternId]
+        );
+      }
       if (nextSharedUserIds !== null) {
         await conn.execute(`DELETE FROM pattern_shares WHERE pattern_id = ?`, [patternId]);
         for (const uid of nextSharedUserIds) {
@@ -1215,6 +1265,52 @@ export async function updatePatternMetadata(
     }
   } catch (err) {
     wrapDbError(err, 'updatePatternMetadata');
+  }
+}
+
+export async function updatePatternGridContent(
+  patternId: string,
+  nextName: string,
+  fileBuf: Buffer,
+  gridDataJson: string,
+  nextIsPublic: boolean | undefined,
+  updatedAt: number
+): Promise<void> {
+  try {
+    const db = await getPool();
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      if (typeof nextIsPublic === 'boolean') {
+        await conn.execute(
+          `UPDATE patterns
+           SET name = ?, grid_data_json = ?, is_public = ?, updated_at = ?
+           WHERE id = ?`,
+          [nextName, gridDataJson, nextIsPublic ? 1 : 0, updatedAt, patternId]
+        );
+      } else {
+        await conn.execute(
+          `UPDATE patterns
+           SET name = ?, grid_data_json = ?, updated_at = ?
+           WHERE id = ?`,
+          [nextName, gridDataJson, updatedAt, patternId]
+        );
+      }
+      await conn.execute(
+        `INSERT INTO pattern_files (pattern_id, file_data)
+         VALUES (?, ?)
+         ON DUPLICATE KEY UPDATE file_data = VALUES(file_data)`,
+        [patternId, fileBuf]
+      );
+      await conn.commit();
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+  } catch (err) {
+    wrapDbError(err, 'updatePatternGridContent');
   }
 }
 

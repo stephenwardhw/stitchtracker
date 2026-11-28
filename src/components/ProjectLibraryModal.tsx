@@ -1,13 +1,17 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   FolderOpen,
+  Globe,
   Grid,
   ImagePlus,
   KeyRound,
   LayoutGrid,
+  Lock,
   LogOut,
+  Pencil,
   Plus,
+  Search,
   Share2,
   ShieldCheck,
   Trash2,
@@ -21,6 +25,8 @@ import { fileToThumbnailDataUrl } from '../utils/thumbnail';
 import { ConfirmModal } from './ConfirmModal';
 import { PatternThumbnail } from './PatternThumbnail';
 
+type LibraryScope = 'all' | 'mine' | 'community';
+
 interface ProjectLibraryModalProps {
   isOpen: boolean;
   currentUser: AuthUser;
@@ -31,8 +37,10 @@ interface ProjectLibraryModalProps {
   onSelectProject: (id: string) => void;
   onUploadFile: (file: File) => Promise<void>;
   onOpenGridBuilder: () => void;
+  onEditGridPattern: (id: string) => Promise<void>;
   onDeleteProject: (id: string) => Promise<void>;
   onRenameProject: (id: string, newName: string) => Promise<void>;
+  onTogglePublic: (id: string, nextIsPublic: boolean) => Promise<void>;
   onUpdateSharing: (id: string, sharedWithUsernames: string[]) => Promise<void>;
   onUpdateThumbnail: (id: string, thumbnailDataUrl: string | null) => Promise<void>;
   onTogglePinPattern: (id: string) => void;
@@ -52,8 +60,10 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
   onSelectProject,
   onUploadFile,
   onOpenGridBuilder,
+  onEditGridPattern,
   onDeleteProject,
   onRenameProject,
+  onTogglePublic,
   onUpdateSharing,
   onUpdateThumbnail,
   onTogglePinPattern,
@@ -65,6 +75,10 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
   const buildInfo = getFormattedBuildInfo();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const thumbInputRef = useRef<HTMLInputElement>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [libraryScope, setLibraryScope] = useState<LibraryScope>('all');
+  const [togglingPublicId, setTogglingPublicId] = useState<string | null>(null);
+  const [loadingEditGridId, setLoadingEditGridId] = useState<string | null>(null);
   const [thumbTargetId, setThumbTargetId] = useState<string | null>(null);
   const [uploadingThumbId, setUploadingThumbId] = useState<string | null>(null);
   const [pendingDeleteThumbProject, setPendingDeleteThumbProject] =
@@ -92,6 +106,32 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
       .then((users) => setDirectoryUsers(users))
       .catch(() => {});
   }, [isOpen]);
+
+  const countsByScope = useMemo(() => {
+    let mine = 0;
+    let community = 0;
+    for (const p of projects) {
+      if (p.isOwner !== false) mine++;
+      else community++;
+    }
+    return { all: projects.length, mine, community };
+  }, [projects]);
+
+  const filteredProjects = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase().replace(/^@+/, '');
+    return projects.filter((p) => {
+      const isOwner = p.isOwner !== false;
+      if (libraryScope === 'mine' && !isOwner) return false;
+      if (libraryScope === 'community' && isOwner) return false;
+      if (!q) return true;
+
+      const nameMatch = p.name.toLowerCase().includes(q);
+      const ownerUname = (p.ownerUsername || currentUser.username).toLowerCase();
+      const ownerDname = (p.ownerDisplayName || currentUser.displayName || '').toLowerCase();
+      const userMatch = ownerUname.includes(q) || ownerDname.includes(q);
+      return nameMatch || userMatch;
+    });
+  }, [projects, searchQuery, libraryScope, currentUser.username, currentUser.displayName]);
 
   if (!isOpen) return null;
 
@@ -178,7 +218,7 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-lg max-h-[88vh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl overflow-hidden"
+        className="w-full sm:max-w-2xl max-h-[90vh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
@@ -186,11 +226,11 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
             <FolderOpen className="w-5 h-5 text-[#0F5C6E] dark:text-sky-400 shrink-0" aria-hidden="true" />
             <div className="min-w-0">
               <h2 id="library-modal-title" className="text-base font-semibold text-slate-900 dark:text-white truncate">
-                Saved Patterns &amp; Projects
+                Pattern Library
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular truncate">
                 @{currentUser.username} ·{' '}
-                {currentUser.role === 'admin' ? 'Administrator' : 'User'}
+                {currentUser.role === 'admin' ? 'Administrator' : 'User'} · {projects.length} available
               </p>
             </div>
           </div>
@@ -204,7 +244,7 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
           </button>
         </div>
 
-        <div className="p-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 space-y-2.5">
+        <div className="p-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 space-y-3">
           <input
             ref={fileInputRef}
             type="file"
@@ -224,7 +264,7 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
               type="button"
               disabled={isUploading}
               onClick={() => fileInputRef.current?.click()}
-              className="w-full min-h-[44px] px-3 inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F5C6E] hover:bg-[#0D4B59] text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+              className="w-full min-h-[42px] px-3 inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F5C6E] hover:bg-[#0D4B59] text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
             >
               <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span>{isUploading ? 'Uploading...' : 'Import PDF / Image'}</span>
@@ -232,56 +272,148 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
             <button
               type="button"
               onClick={onOpenGridBuilder}
-              className="w-full min-h-[44px] px-3 inline-flex items-center justify-center gap-2 rounded-xl border border-[#0F5C6E]/35 dark:border-sky-400/35 bg-white dark:bg-slate-800 text-[#0F5C6E] dark:text-sky-300 hover:bg-[#0F5C6E]/5 dark:hover:bg-sky-400/10 text-xs font-semibold transition-colors cursor-pointer"
+              className="w-full min-h-[42px] px-3 inline-flex items-center justify-center gap-2 rounded-xl border border-[#0F5C6E]/35 dark:border-sky-400/35 bg-white dark:bg-slate-800 text-[#0F5C6E] dark:text-sky-300 hover:bg-[#0F5C6E]/5 dark:hover:bg-sky-400/10 text-xs font-semibold transition-colors cursor-pointer"
             >
               <Grid className="w-4 h-4 shrink-0" aria-hidden="true" />
               <span>Create Grid Pattern</span>
             </button>
           </div>
-          {projects.length > 0 && (
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
-              <div className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
-                <LayoutGrid className="w-3.5 h-3.5 text-[#0F5C6E] dark:text-sky-400 shrink-0" aria-hidden="true" />
-                <span>
-                  Top Quick-Switch Bar:{' '}
-                  <span className="font-mono-tabular font-semibold text-slate-900 dark:text-white">
-                    {pinnedPatternIds.length}
-                  </span>{' '}
-                  selected
-                </span>
-              </div>
-              <div className="flex items-center gap-3">
+
+          {/* Search & Scope Filter */}
+          <div className="space-y-2">
+            <div className="relative">
+              <Search
+                className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search by pattern name or user (@username or name)..."
+                aria-label="Search patterns by name or user"
+                className="w-full h-10 pl-9 pr-8 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[#0F5C6E]"
+              />
+              {searchQuery && (
                 <button
                   type="button"
-                  onClick={() => onSetPinnedPatterns(projects.map((proj) => proj.id))}
-                  disabled={pinnedPatternIds.length === projects.length}
-                  className="font-semibold text-[#0F5C6E] dark:text-sky-400 hover:underline disabled:opacity-40 cursor-pointer"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear pattern search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
                 >
-                  Select All
+                  <X className="w-4 h-4" />
                 </button>
-                <button
-                  type="button"
-                  onClick={() => onSetPinnedPatterns([])}
-                  disabled={pinnedPatternIds.length === 0}
-                  className="font-semibold text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:underline disabled:opacity-40 cursor-pointer"
-                >
-                  Clear Bar
-                </button>
-              </div>
+              )}
             </div>
-          )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="inline-flex rounded-lg bg-slate-200/70 dark:bg-slate-800 p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setLibraryScope('all')}
+                  className={`px-2.5 py-1 rounded-md font-medium cursor-pointer transition-colors ${
+                    libraryScope === 'all'
+                      ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  All ({countsByScope.all})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLibraryScope('mine')}
+                  className={`px-2.5 py-1 rounded-md font-medium cursor-pointer transition-colors ${
+                    libraryScope === 'mine'
+                      ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  My Patterns ({countsByScope.mine})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLibraryScope('community')}
+                  className={`px-2.5 py-1 rounded-md font-medium cursor-pointer transition-colors ${
+                    libraryScope === 'community'
+                      ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  Shared &amp; Public ({countsByScope.community})
+                </button>
+              </div>
+
+              {projects.length > 0 && (
+                <div className="flex items-center gap-3 text-xs">
+                  <span className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300">
+                    <LayoutGrid className="w-3.5 h-3.5 text-[#0F5C6E] dark:text-sky-400 shrink-0" aria-hidden="true" />
+                    <span className="font-mono-tabular font-semibold text-slate-900 dark:text-white">
+                      {pinnedPatternIds.length}
+                    </span>{' '}
+                    pinned
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onSetPinnedPatterns(projects.map((proj) => proj.id))}
+                    disabled={pinnedPatternIds.length === projects.length}
+                    className="font-semibold text-[#0F5C6E] dark:text-sky-400 hover:underline disabled:opacity-40 cursor-pointer"
+                  >
+                    Pin All
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSetPinnedPatterns([])}
+                    disabled={pinnedPatternIds.length === 0}
+                    className="font-semibold text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:underline disabled:opacity-40 cursor-pointer"
+                  >
+                    Clear Bar
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
           {uploadError && <p className="text-xs text-red-600 dark:text-red-400">{uploadError}</p>}
         </div>
 
         <div className="flex-1 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800">
-          {projects.map((p) => {
+          {filteredProjects.length === 0 && (
+            <div className="px-6 py-10 text-center space-y-2">
+              <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
+                No matching patterns found
+              </p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Try searching a different pattern title, username, or switch the filter above.
+              </p>
+              {(searchQuery || libraryScope !== 'all') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setLibraryScope('all');
+                  }}
+                  className="mt-2 inline-flex items-center px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#0F5C6E] dark:text-sky-400 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  Reset Filters
+                </button>
+              )}
+            </div>
+          )}
+          {filteredProjects.map((p) => {
             const isActive = p.id === activeProjectId;
             const isPinned = pinnedPatternIds.includes(p.id);
             const isOwner = p.isOwner !== false;
+            const isPublic = Boolean(p.isPublic);
             const isSharingThis = sharingId === p.id;
             const isUploadingThumb = uploadingThumbId === p.id;
+            const isTogglingPublic = togglingPublicId === p.id;
+            const isLoadingEditGrid = loadingEditGridId === p.id;
             const sharedList = p.sharedWithUsernames || [];
+            const isExplicitlySharedWithMe = !isOwner && sharedList.includes(currentUser.username);
             const availableToAdd = directoryUsers.filter((u) => !sharedList.includes(u.username));
+            const authorName =
+              p.ownerDisplayName && p.ownerDisplayName !== p.ownerUsername
+                ? `${p.ownerDisplayName} (@${p.ownerUsername})`
+                : `@${p.ownerUsername || currentUser.username}`;
 
             return (
               <div
@@ -372,10 +504,10 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
                             </span>
                           </div>
                           <p className="mt-0.5 text-xs font-mono-tabular text-slate-500 dark:text-slate-400">
-                            {p.sourceType.toUpperCase()}{' '}
-                            · Row {p.counters.rowCount} · St {p.counters.stitchCount} ·{' '}
-                            {p.notes.length} {p.notes.length === 1 ? 'note' : 'notes'}
-                            {!isOwner && p.ownerUsername ? ` · Shared by @${p.ownerUsername}` : ''}
+                            {p.sourceType.toUpperCase()} · {isPublic ? 'Public' : 'Private'} · Row{' '}
+                            {p.counters.rowCount} · St {p.counters.stitchCount} · {p.notes.length}{' '}
+                            {p.notes.length === 1 ? 'note' : 'notes'}
+                            {!isOwner ? ` · By ${authorName}` : ''}
                             {isOwner && sharedList.length > 0 ? ` · Shared (${sharedList.length})` : ''}
                           </p>
                         </button>
@@ -409,6 +541,70 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
 
                         {isOwner && (
                           <>
+                            <button
+                              type="button"
+                              disabled={isTogglingPublic}
+                              onClick={async () => {
+                                setUploadError(null);
+                                setTogglingPublicId(p.id);
+                                try {
+                                  await onTogglePublic(p.id, !isPublic);
+                                } catch (err) {
+                                  setUploadError(
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'Could not update pattern visibility.'
+                                  );
+                                } finally {
+                                  setTogglingPublicId(null);
+                                }
+                              }}
+                              aria-pressed={isPublic}
+                              title={
+                                isPublic
+                                  ? 'Public — visible to all signed-in users. Click to make Private.'
+                                  : 'Private — visible only to you and invited users. Click to make Public.'
+                              }
+                              className={`min-h-[32px] px-2.5 inline-flex items-center gap-1 rounded-lg border text-xs font-medium cursor-pointer disabled:opacity-50 ${
+                                isPublic
+                                  ? 'border-emerald-600/35 bg-emerald-50 text-emerald-800 dark:border-emerald-400/35 dark:bg-emerald-950/50 dark:text-emerald-300'
+                                  : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                              }`}
+                            >
+                              {isPublic ? (
+                                <Globe className="w-3.5 h-3.5" aria-hidden="true" />
+                              ) : (
+                                <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                              )}
+                              <span>{isTogglingPublic ? 'Saving...' : isPublic ? 'Public' : 'Private'}</span>
+                            </button>
+
+                            {p.hasGridData && (
+                              <button
+                                type="button"
+                                disabled={isLoadingEditGrid}
+                                onClick={async () => {
+                                  setUploadError(null);
+                                  setLoadingEditGridId(p.id);
+                                  try {
+                                    await onEditGridPattern(p.id);
+                                  } catch (err) {
+                                    setUploadError(
+                                      err instanceof Error
+                                        ? err.message
+                                        : 'Unable to open custom grid editor.'
+                                    );
+                                  } finally {
+                                    setLoadingEditGridId(null);
+                                  }
+                                }}
+                                className="min-h-[32px] px-2.5 inline-flex items-center gap-1 rounded-lg border border-[#0F5C6E]/30 bg-white dark:bg-slate-800 text-[#0F5C6E] dark:text-sky-300 hover:bg-[#0F5C6E]/8 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                              >
+                                <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>{isLoadingEditGrid ? 'Opening...' : 'Edit Grid'}</span>
+                              </button>
+                            )}
+
                             <button
                               type="button"
                               disabled={isUploadingThumb}
@@ -466,7 +662,7 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
                           </>
                         )}
 
-                        {projects.length > 1 && (
+                        {projects.length > 1 && (isOwner || isExplicitlySharedWithMe) && (
                           <button
                             type="button"
                             onClick={() => setPendingDeleteProject(p)}

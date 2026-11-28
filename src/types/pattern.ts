@@ -77,6 +77,22 @@ export interface AdminUserSummary {
   resetTokenExpiresAt: number | null;
 }
 
+export interface CustomGridStampData {
+  id: string;
+  name: string;
+  dataUrl: string;
+  isBuiltin?: boolean;
+}
+
+export interface CustomGridData {
+  version: 1;
+  rows: number;
+  cols: number;
+  showNumbers: boolean;
+  cells: Record<string, string>;
+  customStamps: CustomGridStampData[];
+}
+
 export interface PatternProject {
   id: string;
   name: string;
@@ -91,9 +107,13 @@ export interface PatternProject {
   thumbnailDataUrl?: string | null;
   updatedAt: number;
   isSample?: boolean;
+  isPublic?: boolean;
   isOwner?: boolean;
   ownerUsername?: string;
+  ownerDisplayName?: string;
   sharedWithUsernames?: string[];
+  hasGridData?: boolean;
+  gridData?: CustomGridData | null;
 }
 
 export const DEFAULT_CURSOR_STATE: CursorState = {
