@@ -744,14 +744,7 @@ export const GridPatternBuilderModal: React.FC<GridPatternBuilderModalProps> = (
                           </button>
                           <button
                             type="button"
-                            onClick={() => {
-                              const usedInGrid = Object.values(cells).includes(stamp.id);
-                              if (usedInGrid) {
-                                setPendingDeleteStamp(stamp);
-                              } else {
-                                removeCustomStamp(stamp);
-                              }
-                            }}
+                            onClick={() => setPendingDeleteStamp(stamp)}
                             aria-label={`Delete uploaded image ${stamp.name}`}
                             className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-600 text-slate-500 hover:text-red-600 flex items-center justify-center shadow-xs opacity-90 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity cursor-pointer"
                           >
@@ -1079,7 +1072,11 @@ export const GridPatternBuilderModal: React.FC<GridPatternBuilderModalProps> = (
       <ConfirmModal
         isOpen={pendingDeleteStamp !== null}
         title={`Remove "${pendingDeleteStamp?.name}"?`}
-        description={`Removing "${pendingDeleteStamp?.name}" will also clear it from any grid cells where it is currently placed.`}
+        description={
+          pendingDeleteStamp && Object.values(cells).includes(pendingDeleteStamp.id)
+            ? `Removing "${pendingDeleteStamp.name}" will delete it from this pattern's stamp palette and clear it from any grid cells where it is currently placed.`
+            : `Remove uploaded image "${pendingDeleteStamp?.name}" from this pattern's stamp palette?`
+        }
         confirmLabel="Remove Image"
         onConfirm={() => {
           if (pendingDeleteStamp) {

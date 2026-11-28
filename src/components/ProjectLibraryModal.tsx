@@ -93,6 +93,7 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
     project: PatternProject;
     username: string;
   } | null>(null);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [nameDraft, setNameDraft] = useState('');
   const [sharingId, setSharingId] = useState<string | null>(null);
@@ -206,7 +207,9 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
       const next = (project.sharedWithUsernames || []).filter((u) => u !== usernameToRemove);
       await onUpdateSharing(project.id, next);
     } catch (err) {
-      setShareError(err instanceof Error ? err.message : 'Could not update sharing.');
+      const msg = err instanceof Error ? err.message : 'Could not update sharing.';
+      setShareError(msg);
+      throw new Error(msg);
     } finally {
       setIsSavingShare(false);
     }
@@ -669,7 +672,10 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
                             {p.thumbnailDataUrl && (
                               <button
                                 type="button"
-                                onClick={() => setPendingDeleteThumbProject(p)}
+                                onClick={() => {
+                                  setConfirmError(null);
+                                  setPendingDeleteThumbProject(p);
+                                }}
                                 aria-label={`Remove thumbnail for ${p.name}`}
                                 className="min-h-[32px] px-2 rounded-lg text-xs font-medium text-slate-500 hover:text-red-600 hover:bg-red-50 dark:text-slate-400 dark:hover:text-red-400 dark:hover:bg-red-950/40 cursor-pointer"
                               >
@@ -710,7 +716,10 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
                         {projects.length > 1 && (isOwner || isExplicitlySharedWithMe) && (
                           <button
                             type="button"
-                            onClick={() => setPendingDeleteProject(p)}
+                            onClick={() => {
+                              setConfirmError(null);
+                              setPendingDeleteProject(p);
+                            }}
                             aria-label={isOwner ? `Delete ${p.name}` : `Remove shared pattern ${p.name}`}
                             className="min-w-[32px] min-h-[32px] ml-auto flex items-center justify-center rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
                           >
@@ -786,7 +795,10 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
                               <button
                                 type="button"
                                 disabled={isSavingShare}
-                                onClick={() => setPendingRemoveShare({ project: p, username: uname })}
+                                onClick={() => {
+                                  setConfirmError(null);
+                                  setPendingRemoveShare({ project: p, username: uname });
+                                }}
                                 aria-label={`Stop sharing with ${uname}`}
                                 className="text-slate-400 hover:text-red-600 cursor-pointer"
                               >
@@ -867,17 +879,26 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
         }
         confirmLabel={pendingDeleteProject?.isOwner !== false ? 'Delete Permanently' : 'Leave Pattern'}
         isBusy={isDeletingProject}
+        error={pendingDeleteProject ? confirmError : null}
         onConfirm={async () => {
           if (!pendingDeleteProject) return;
+          setConfirmError(null);
           setIsDeletingProject(true);
           try {
             await onDeleteProject(pendingDeleteProject.id);
             setPendingDeleteProject(null);
+          } catch (err) {
+            setConfirmError(
+              err instanceof Error ? err.message : 'Unable to delete pattern.'
+            );
           } finally {
             setIsDeletingProject(false);
           }
         }}
-        onCancel={() => setPendingDeleteProject(null)}
+        onCancel={() => {
+          setConfirmError(null);
+          setPendingDeleteProject(null);
+        }}
       />
 
       <ConfirmModal
@@ -886,17 +907,26 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
         description="This will remove the custom thumbnail image and show the default pattern icon instead."
         confirmLabel="Remove Thumbnail"
         isBusy={isRemovingThumb}
+        error={pendingDeleteThumbProject ? confirmError : null}
         onConfirm={async () => {
           if (!pendingDeleteThumbProject) return;
+          setConfirmError(null);
           setIsRemovingThumb(true);
           try {
             await onUpdateThumbnail(pendingDeleteThumbProject.id, null);
             setPendingDeleteThumbProject(null);
+          } catch (err) {
+            setConfirmError(
+              err instanceof Error ? err.message : 'Unable to remove thumbnail.'
+            );
           } finally {
             setIsRemovingThumb(false);
           }
         }}
-        onCancel={() => setPendingDeleteThumbProject(null)}
+        onCancel={() => {
+          setConfirmError(null);
+          setPendingDeleteThumbProject(null);
+        }}
       />
 
       <ConfirmModal
@@ -904,13 +934,25 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
         title={`Remove @${pendingRemoveShare?.username}?`}
         description={`Stop sharing "${pendingRemoveShare?.project.name}" with @${pendingRemoveShare?.username}?`}
         confirmLabel="Remove Collaborator"
+        isBusy={isSavingShare}
+        error={pendingRemoveShare ? confirmError : null}
         onConfirm={async () => {
           if (!pendingRemoveShare) return;
+          setConfirmError(null);
           const target = pendingRemoveShare;
-          setPendingRemoveShare(null);
-          await handleRemoveCollaborator(target.project, target.username);
+          try {
+            await handleRemoveCollaborator(target.project, target.username);
+            setPendingRemoveShare(null);
+          } catch (err) {
+            setConfirmError(
+              err instanceof Error ? err.message : 'Could not update sharing.'
+            );
+          }
         }}
-        onCancel={() => setPendingRemoveShare(null)}
+        onCancel={() => {
+          setConfirmError(null);
+          setPendingRemoveShare(null);
+        }}
       />
     </div>
   );

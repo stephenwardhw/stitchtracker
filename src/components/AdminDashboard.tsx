@@ -89,6 +89,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [editingNameUserId, setEditingNameUserId] = useState<string | null>(null);
   const [editingNameDraft, setEditingNameDraft] = useState('');
   const [pendingDeleteUser, setPendingDeleteUser] = useState<AdminUserSummary | null>(null);
+  const [deleteUserError, setDeleteUserError] = useState<string | null>(null);
   const [busyUserId, setBusyUserId] = useState<string | null>(null);
 
   const loadDirectory = useCallback(async () => {
@@ -268,7 +269,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const handleDeleteUser = async (user: AdminUserSummary) => {
-    setError(null);
+    setDeleteUserError(null);
     setBusyUserId(user.id);
     try {
       await deleteAdminUser(user.id);
@@ -276,7 +277,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       await loadDirectory();
       showStatus(`Removed account @${user.username}.`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not remove account.');
+      setDeleteUserError(err instanceof Error ? err.message : 'Could not remove account.');
     } finally {
       setBusyUserId(null);
     }
@@ -659,7 +660,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             <button
                               type="button"
                               disabled={isBusy}
-                              onClick={() => setPendingDeleteUser(u)}
+                              onClick={() => {
+                                setDeleteUserError(null);
+                                setPendingDeleteUser(u);
+                              }}
                               aria-label={`Delete @${u.username}`}
                               className="min-w-[36px] h-9 px-2 flex items-center justify-center rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
                             >
@@ -1022,12 +1026,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         }
         confirmLabel="Delete Account"
         isBusy={pendingDeleteUser !== null && busyUserId === pendingDeleteUser.id}
+        error={deleteUserError}
         onConfirm={async () => {
           if (pendingDeleteUser) {
             await handleDeleteUser(pendingDeleteUser);
           }
         }}
-        onCancel={() => setPendingDeleteUser(null)}
+        onCancel={() => {
+          setDeleteUserError(null);
+          setPendingDeleteUser(null);
+        }}
       />
     </div>
   );

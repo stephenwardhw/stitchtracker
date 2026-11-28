@@ -296,18 +296,6 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
                       </div>
                     </div>
 
-                    <ConfirmModal
-                      isOpen={pendingDeleteNote?.id === note.id}
-                      title="Delete Margin Note?"
-                      description={`Delete "${note.text.slice(0, 100)}${note.text.length > 100 ? '...' : ''}"? This cannot be undone.`}
-                      confirmLabel="Delete Note"
-                      onConfirm={() => {
-                        onDeleteNote(note.id);
-                        setPendingDeleteNote(null);
-                      }}
-                      onCancel={() => setPendingDeleteNote(null)}
-                    />
-
                     <p className="mt-1.5 text-sm text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
                       {note.text}
                     </p>
@@ -331,6 +319,26 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
           <span>{isExporting ? 'Building Annotated PDF...' : 'Save Pattern + Notes as PDF'}</span>
         </button>
       </div>
+
+      <ConfirmModal
+        isOpen={pendingDeleteNote !== null}
+        title="Delete Margin Note?"
+        description={
+          pendingDeleteNote
+            ? `Delete "${pendingDeleteNote.text.slice(0, 100)}${
+                pendingDeleteNote.text.length > 100 ? '...' : ''
+              }"? This cannot be undone.`
+            : ''
+        }
+        confirmLabel="Delete Note"
+        onConfirm={() => {
+          if (pendingDeleteNote) {
+            onDeleteNote(pendingDeleteNote.id);
+          }
+          setPendingDeleteNote(null);
+        }}
+        onCancel={() => setPendingDeleteNote(null)}
+      />
     </div>
   );
 };
