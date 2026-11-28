@@ -35,16 +35,9 @@ export async function renderPdfPageToPngBuffer(
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.floor(viewport.width));
     canvas.height = Math.max(1, Math.floor(viewport.height));
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      throw new Error('Canvas 2D context unavailable for PDF rendering.');
-    }
 
-    // Paint solid white sheet background before PDF rendering so rotated edges stay clean
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    await page.render({ canvasContext: ctx, viewport, canvas }).promise;
+    await page.render({ canvas, viewport, background: '#FFFFFF' }).promise;
+    page.cleanup?.();
 
     const blob = await new Promise<Blob>((resolve, reject) => {
       canvas.toBlob(

@@ -324,13 +324,8 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
         const tempCanvas = document.createElement('canvas');
         tempCanvas.width = Math.max(1, Math.floor(viewport.width));
         tempCanvas.height = Math.max(1, Math.floor(viewport.height));
-        const tempCtx = tempCanvas.getContext('2d');
-        if (!tempCtx) return;
 
-        tempCtx.fillStyle = '#FFFFFF';
-        tempCtx.fillRect(0, 0, tempCanvas.width, tempCanvas.height);
-
-        const task = page.render({ canvasContext: tempCtx, viewport, canvas: tempCanvas });
+        const task = page.render({ canvas: tempCanvas, viewport, background: '#FFFFFF' });
         renderTaskRef.current = task;
         await task.promise;
         if (!canvasRef.current) return;

@@ -143,8 +143,8 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
       : null;
 
   const handleAddExtraCounter = () => {
-    if (extraCounters.length >= 3) return;
-    const defaultColors: ExtraCounterColor[] = ['teal', 'amber', 'violet'];
+    if (extraCounters.length >= 5) return;
+    const defaultColors: ExtraCounterColor[] = ['teal', 'amber', 'violet', 'sky', 'rose'];
     const used = new Set(extraCounters.map((c) => c.color));
     const nextColor =
       defaultColors.find((c) => !used.has(c)) ||
@@ -484,7 +484,7 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
         </div>
       </section>
 
-      {/* Extra Custom Counters (up to 3) */}
+      {/* Extra Custom Counters (up to 5) */}
       <section className="p-2.5 @[260px]:p-3 space-y-1.5">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-baseline gap-1.5 min-w-0">
@@ -492,12 +492,12 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
               Extra Counters
             </h3>
             <span className="text-[10px] font-mono-tabular text-slate-500 dark:text-slate-400 shrink-0">
-              {extraCounters.length}/3
+              {extraCounters.length}/5
             </span>
           </div>
           <button
             type="button"
-            disabled={extraCounters.length >= 3}
+            disabled={extraCounters.length >= 5}
             onClick={handleAddExtraCounter}
             className="inline-flex items-center gap-1 h-7 px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:border-[#0F5C6E] hover:text-[#0F5C6E] dark:hover:border-sky-400 dark:hover:text-sky-300 disabled:opacity-40 cursor-pointer whitespace-nowrap"
           >
@@ -508,7 +508,7 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
 
         {extraCounters.length === 0 ? (
           <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-            Track up to 3 color-coded shaping, sleeve, or stripe intervals.
+            Track up to 5 color-coded shaping, sleeve, or stripe intervals.
           </p>
         ) : (
           <div className="space-y-1.5">

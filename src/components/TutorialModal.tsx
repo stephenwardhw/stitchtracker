@@ -64,7 +64,7 @@ const TUTORIAL_STEPS: TutorialStep[] = [
   {
     id: 'counters',
     title: '2. Row, Stitch, Repeat & Extra Counters',
-    summary: 'Track your current row, stitch column, cable repeats, and up to 3 custom extra counters.',
+    summary: 'Track your current row, stitch column, cable repeats, and up to 5 custom extra counters.',
     icon: <Hash className="w-5 h-5 text-[#0F5C6E] dark:text-sky-400" />,
     points: [
       {
@@ -78,9 +78,9 @@ const TUTORIAL_STEPS: TutorialStep[] = [
           'Switch row direction to Bottom → Top for traditional charted motifs or Top → Bottom for written PDF instructions.',
       },
       {
-        heading: 'Up to 3 Extra Color-Coded Counters',
+        heading: 'Up to 5 Extra Color-Coded Counters',
         detail:
-          'In the Extra Counters section, add up to 3 additional counters (for raglan increases, neckline shaping, or sleeve stripes). Pick a color swatch, add a title and description note, and use +, -, target, and reset.',
+          'In the Extra Counters section, add up to 5 additional counters (for raglan increases, neckline shaping, or sleeve stripes). Pick a color swatch, add a title and description note, and use +, -, target, and reset.',
       },
     ],
     tip: 'Deleting or resetting non-empty counters, notes, or patterns always opens a confirmation prompt first so progress is never lost by accident.',

@@ -153,14 +153,21 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   const horizonOriginRef = useRef<{ xPct: number; yPct: number } | null>(null);
   const thumbInitializedRef = useRef(false);
   const pdfPageCacheRef = useRef<Map<number, { buffer: ArrayBuffer; pageCount: number }>>(new Map());
+  const activeSourceUrlRef = useRef<string | null>(null);
+  const wasOpenRef = useRef(false);
 
   const rotationDeg = displayRect.rotationDeg ?? 0;
 
   useEffect(() => {
     if (!isOpen) {
+      wasOpenRef.current = false;
       pdfPageCacheRef.current.clear();
       return;
     }
+    if (wasOpenRef.current) {
+      return;
+    }
+    wasOpenRef.current = true;
     pdfPageCacheRef.current.clear();
     const startPage = sourceType === 'pdf' ? Math.max(1, Math.min(Math.max(1, pageCount || 1), initialPage || 1)) : 1;
     const initialMap: Record<string, ImageCropRect> = {};
@@ -256,26 +263,28 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     };
   }, [isOpen, sourceType, fileData, mimeType, selectedPage]);
 
+  const replaceSourceUrl = useCallback((nextUrl: string | null) => {
+    const prev = activeSourceUrlRef.current;
+    if (prev && prev !== nextUrl) {
+      URL.revokeObjectURL(prev);
+    }
+    activeSourceUrlRef.current = nextUrl;
+    setSourceUrl(nextUrl);
+  }, []);
+
   useEffect(() => {
     if (!isOpen || !activeBuffer || activeBuffer.byteLength === 0) {
-      setSourceUrl((prev) => {
-        if (prev) URL.revokeObjectURL(prev);
-        return null;
-      });
+      replaceSourceUrl(null);
       return;
     }
 
     const activeRot = mode === 'display' ? rotationDeg : 0;
     let cancelled = false;
-    let currentUrl: string | null = null;
 
     if (Math.abs(activeRot) < 0.05) {
       const blob = new Blob([activeBuffer], { type: activeMime || 'image/png' });
-      currentUrl = URL.createObjectURL(blob);
-      setSourceUrl((prev) => {
-        if (prev) URL.revokeObjectURL(prev);
-        return currentUrl;
-      });
+      const currentUrl = URL.createObjectURL(blob);
+      replaceSourceUrl(currentUrl);
     } else {
       const timer = window.setTimeout(() => {
         cropImageBufferToBlobUrl(
@@ -295,11 +304,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
               URL.revokeObjectURL(url);
               return;
             }
-            currentUrl = url;
-            setSourceUrl((prev) => {
-              if (prev) URL.revokeObjectURL(prev);
-              return url;
-            });
+            replaceSourceUrl(url);
           })
           .catch(() => {});
       }, 40);
@@ -313,14 +318,14 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, activeBuffer, activeMime, mode, rotationDeg]);
+  }, [isOpen, activeBuffer, activeMime, mode, rotationDeg, replaceSourceUrl]);
 
   useEffect(() => {
     return () => {
-      setSourceUrl((prev) => {
-        if (prev) URL.revokeObjectURL(prev);
-        return null;
-      });
+      if (activeSourceUrlRef.current) {
+        URL.revokeObjectURL(activeSourceUrlRef.current);
+        activeSourceUrlRef.current = null;
+      }
     };
   }, []);
 
@@ -380,6 +385,17 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
       natH: natSize.height,
     };
   }, [activeRect.heightPercent, activeRect.widthPercent, natSize]);
+
+  const editedPdfPageCount = useMemo(() => {
+    if (sourceType !== 'pdf') return 0;
+    const keys = new Set(Object.keys(draftPageCrops));
+    if (isEssentiallyFullRect(displayRect)) {
+      keys.delete(String(selectedPage));
+    } else {
+      keys.add(String(selectedPage));
+    }
+    return keys.size;
+  }, [sourceType, draftPageCrops, displayRect, selectedPage]);
 
   if (!isOpen) return null;
 
@@ -807,17 +823,6 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     }
   };
 
-  const editedPdfPageCount = useMemo(() => {
-    if (sourceType !== 'pdf') return 0;
-    const keys = new Set(Object.keys(draftPageCrops));
-    if (isEssentiallyFullRect(displayRect)) {
-      keys.delete(String(selectedPage));
-    } else {
-      keys.add(String(selectedPage));
-    }
-    return keys.size;
-  }, [sourceType, draftPageCrops, displayRect, selectedPage]);
-
   return (
     <div
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 backdrop-blur-xs p-0 sm:p-4"
@@ -1139,6 +1144,10 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                   </>
                 )}
               </div>
+            ) : error && !isRenderingPage ? (
+              <p className="text-xs text-red-600 dark:text-red-400 text-center max-w-sm">
+                {error}
+              </p>
             ) : (
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {sourceType === 'pdf'

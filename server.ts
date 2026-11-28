@@ -311,7 +311,7 @@ function sanitizeExtraCounters(raw: unknown, fallback: ExtraCounterItem[]): Extr
   if (!Array.isArray(raw)) return fallback;
   const validColors: ExtraCounterColor[] = ['teal', 'amber', 'sky', 'rose', 'violet', 'emerald'];
   const out: ExtraCounterItem[] = [];
-  for (const item of raw.slice(0, 3)) {
+  for (const item of raw.slice(0, 5)) {
     if (!item || typeof item !== 'object') continue;
     const ec = item as Partial<ExtraCounterItem>;
     out.push({
