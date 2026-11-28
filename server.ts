@@ -243,10 +243,14 @@ function sanitizeImageCrop(
   const yPercent = Number(clampNum(obj.yPercent, 0, 95, 0).toFixed(2));
   const widthPercent = Number(clampNum(obj.widthPercent, 5, 100 - xPercent, 100 - xPercent).toFixed(2));
   const heightPercent = Number(clampNum(obj.heightPercent, 5, 100 - yPercent, 100 - yPercent).toFixed(2));
-  if (xPercent <= 0.1 && yPercent <= 0.1 && widthPercent >= 99.8 && heightPercent >= 99.8) {
+  const rotationDeg = Number(clampNum(obj.rotationDeg, -45, 45, 0).toFixed(2));
+  const hasRotation = Math.abs(rotationDeg) >= 0.05;
+  if (!hasRotation && xPercent <= 0.1 && yPercent <= 0.1 && widthPercent >= 99.8 && heightPercent >= 99.8) {
     return null;
   }
-  return { xPercent, yPercent, widthPercent, heightPercent };
+  return hasRotation
+    ? { xPercent, yPercent, widthPercent, heightPercent, rotationDeg }
+    : { xPercent, yPercent, widthPercent, heightPercent };
 }
 
 function sanitizeCursor(raw: unknown, fallback: CursorState): CursorState {

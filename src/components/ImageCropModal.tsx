@@ -4,14 +4,17 @@ import {
   Crop,
   Image as ImageIcon,
   Maximize2,
+  MoveHorizontal,
   RotateCcw,
+  Ruler,
   Square,
   X,
 } from 'lucide-react';
 import type { ImageCropRect } from '../types/pattern';
-import { cropImageBufferToThumbnailDataUrl } from '../utils/thumbnail';
+import { cropImageBufferToBlobUrl, cropImageBufferToThumbnailDataUrl } from '../utils/thumbnail';
 
 export type ImageCropMode = 'display' | 'thumbnail';
+type DisplayTool = 'crop' | 'straighten';
 
 interface ImageCropModalProps {
   isOpen: boolean;
@@ -46,11 +49,19 @@ interface DragSession {
   drawOriginPct: { x: number; y: number };
 }
 
+interface HorizonLineDraft {
+  startPct: { x: number; y: number };
+  endPct: { x: number; y: number };
+  angleDeg: number;
+  lengthPx: number;
+}
+
 const FULL_RECT: ImageCropRect = {
   xPercent: 0,
   yPercent: 0,
   widthPercent: 100,
   heightPercent: 100,
+  rotationDeg: 0,
 };
 
 function clamp(v: number, min: number, max: number): number {
@@ -63,6 +74,7 @@ function round2(v: number): number {
 
 function isEssentiallyFullRect(rect: ImageCropRect): boolean {
   return (
+    Math.abs(rect.rotationDeg ?? 0) < 0.05 &&
     rect.xPercent <= 0.15 &&
     rect.yPercent <= 0.15 &&
     rect.widthPercent >= 99.7 &&
@@ -97,6 +109,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   onSaveThumbnail,
 }) => {
   const [mode, setMode] = useState<ImageCropMode>(initialMode);
+  const [displayTool, setDisplayTool] = useState<DisplayTool>('crop');
   const [sourceUrl, setSourceUrl] = useState<string | null>(null);
   const [natSize, setNatSize] = useState<{ width: number; height: number } | null>(null);
   const [displayRect, setDisplayRect] = useState<ImageCropRect>(FULL_RECT);
@@ -106,6 +119,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     widthPercent: 60,
     heightPercent: 60,
   });
+  const [horizonDraft, setHorizonDraft] = useState<HorizonLineDraft | null>(null);
   const [alsoUpdateThumbnail, setAlsoUpdateThumbnail] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -114,12 +128,21 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   const imgRef = useRef<HTMLImageElement>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement>(null);
   const dragSessionRef = useRef<DragSession | null>(null);
+  const horizonOriginRef = useRef<{ xPct: number; yPct: number } | null>(null);
   const thumbInitializedRef = useRef(false);
+
+  const rotationDeg = displayRect.rotationDeg ?? 0;
 
   useEffect(() => {
     if (!isOpen) return;
     setMode(canSaveThumbnail ? initialMode : 'display');
-    setDisplayRect(initialDisplayCrop ? { ...initialDisplayCrop } : { ...FULL_RECT });
+    setDisplayTool('crop');
+    setDisplayRect(
+      initialDisplayCrop
+        ? { ...initialDisplayCrop, rotationDeg: initialDisplayCrop.rotationDeg ?? 0 }
+        : { ...FULL_RECT }
+    );
+    setHorizonDraft(null);
     setAlsoUpdateThumbnail(false);
     setError(null);
     setNatSize(null);
@@ -131,13 +154,65 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
       setSourceUrl(null);
       return;
     }
-    const blob = new Blob([fileData], { type: mimeType || 'image/png' });
-    const url = URL.createObjectURL(blob);
-    setSourceUrl(url);
+
+    const activeRot = mode === 'display' ? rotationDeg : 0;
+    let cancelled = false;
+    let currentUrl: string | null = null;
+
+    if (Math.abs(activeRot) < 0.05) {
+      const blob = new Blob([fileData], { type: mimeType || 'image/png' });
+      currentUrl = URL.createObjectURL(blob);
+      setSourceUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return currentUrl;
+      });
+    } else {
+      const timer = window.setTimeout(() => {
+        cropImageBufferToBlobUrl(
+          fileData,
+          mimeType,
+          {
+            xPercent: 0,
+            yPercent: 0,
+            widthPercent: 100,
+            heightPercent: 100,
+            rotationDeg: activeRot,
+          },
+          2000
+        )
+          .then(({ url }) => {
+            if (cancelled) {
+              URL.revokeObjectURL(url);
+              return;
+            }
+            currentUrl = url;
+            setSourceUrl((prev) => {
+              if (prev) URL.revokeObjectURL(prev);
+              return url;
+            });
+          })
+          .catch(() => {});
+      }, 40);
+
+      return () => {
+        cancelled = true;
+        window.clearTimeout(timer);
+      };
+    }
+
     return () => {
-      URL.revokeObjectURL(url);
+      cancelled = true;
     };
-  }, [isOpen, fileData, mimeType]);
+  }, [isOpen, fileData, mimeType, mode, rotationDeg]);
+
+  useEffect(() => {
+    return () => {
+      setSourceUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
+    };
+  }, []);
 
   // Draw live square thumbnail preview synchronously when in thumbnail mode
   const renderLiveThumbPreview = useCallback(() => {
@@ -400,6 +475,22 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     };
   };
 
+  const computeHorizonMeasure = (
+    startPct: { x: number; y: number },
+    endPct: { x: number; y: number }
+  ): { angleDeg: number; lengthPx: number } => {
+    const wrap = stageWrapRef.current;
+    const w = Math.max(1, wrap?.getBoundingClientRect().width ?? 100);
+    const h = Math.max(1, wrap?.getBoundingClientRect().height ?? 100);
+    const dxPx = ((endPct.x - startPct.x) / 100) * w;
+    const dyPx = ((endPct.y - startPct.y) / 100) * h;
+    const lengthPx = Math.hypot(dxPx, dyPx);
+    let angleDeg = Math.atan2(dyPx, dxPx) * (180 / Math.PI);
+    if (angleDeg > 90) angleDeg -= 180;
+    if (angleDeg < -90) angleDeg += 180;
+    return { angleDeg: round2(angleDeg), lengthPx };
+  };
+
   const startDrag = (handle: DragHandle, e: React.PointerEvent<HTMLElement>) => {
     e.preventDefault();
     e.stopPropagation();
@@ -407,6 +498,18 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     if (!wrap) return;
     wrap.setPointerCapture(e.pointerId);
     const originPct = getPointerPct(e.clientX, e.clientY);
+
+    if (mode === 'display' && displayTool === 'straighten') {
+      horizonOriginRef.current = { xPct: originPct.x, yPct: originPct.y };
+      setHorizonDraft({
+        startPct: originPct,
+        endPct: originPct,
+        angleDeg: 0,
+        lengthPx: 0,
+      });
+      return;
+    }
+
     dragSessionRef.current = {
       handle,
       startX: e.clientX,
@@ -417,6 +520,19 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   };
 
   const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (mode === 'display' && displayTool === 'straighten' && horizonOriginRef.current) {
+      const origin = { x: horizonOriginRef.current.xPct, y: horizonOriginRef.current.yPct };
+      const curPct = getPointerPct(e.clientX, e.clientY);
+      const { angleDeg, lengthPx } = computeHorizonMeasure(origin, curPct);
+      setHorizonDraft({
+        startPct: origin,
+        endPct: curPct,
+        angleDeg,
+        lengthPx,
+      });
+      return;
+    }
+
     const session = dragSessionRef.current;
     const wrap = stageWrapRef.current;
     if (!session || !wrap) return;
@@ -437,19 +553,46 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
             session.drawOriginPct,
             curPct
           )
-        : applyFreeDrag(
-            session.handle,
-            dxPct,
-            dyPct,
-            session.startRect,
-            session.drawOriginPct,
-            curPct
-          );
+        : {
+            ...applyFreeDrag(
+              session.handle,
+              dxPct,
+              dyPct,
+              session.startRect,
+              session.drawOriginPct,
+              curPct
+            ),
+            rotationDeg: displayRect.rotationDeg ?? 0,
+          };
 
     setActiveRect(nextRect);
   };
 
   const finishDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (mode === 'display' && displayTool === 'straighten' && horizonOriginRef.current) {
+      const origin = { x: horizonOriginRef.current.xPct, y: horizonOriginRef.current.yPct };
+      horizonOriginRef.current = null;
+      const curPct = getPointerPct(e.clientX, e.clientY);
+      const { angleDeg, lengthPx } = computeHorizonMeasure(origin, curPct);
+      setHorizonDraft(null);
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+      if (lengthPx >= 12) {
+        setDisplayRect((prev) => {
+          const nextRot = clamp(round2((prev.rotationDeg ?? 0) - angleDeg), -45, 45);
+          return {
+            ...prev,
+            rotationDeg: Math.abs(nextRot) < 0.05 ? 0 : nextRot,
+          };
+        });
+        setDisplayTool('crop');
+      }
+      return;
+    }
+
     if (!dragSessionRef.current) return;
     dragSessionRef.current = null;
     try {
@@ -556,34 +699,71 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
         </div>
 
         {/* Mode Switcher & Instructions */}
-        <div className="px-5 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/75 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-3 shrink-0">
-          <div className="inline-flex rounded-lg bg-slate-200/75 dark:bg-slate-800 p-0.5 text-xs">
-            <button
-              type="button"
-              onClick={() => handleSwitchMode('display')}
-              className={`px-3 py-1.5 rounded-md font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-                mode === 'display'
-                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Crop Pattern Display</span>
-            </button>
-
-            {canSaveThumbnail && (
+        <div className="px-5 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/75 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-lg bg-slate-200/75 dark:bg-slate-800 p-0.5 text-xs">
               <button
                 type="button"
-                onClick={() => handleSwitchMode('thumbnail')}
+                onClick={() => handleSwitchMode('display')}
                 className={`px-3 py-1.5 rounded-md font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-                  mode === 'thumbnail'
+                  mode === 'display'
                     ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                <Square className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Thumbnail from Image</span>
+                <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Crop Pattern Display</span>
               </button>
+
+              {canSaveThumbnail && (
+                <button
+                  type="button"
+                  onClick={() => handleSwitchMode('thumbnail')}
+                  className={`px-3 py-1.5 rounded-md font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    mode === 'thumbnail'
+                      ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Square className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Thumbnail from Image</span>
+                </button>
+              )}
+            </div>
+
+            {mode === 'display' && (
+              <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDisplayTool('crop');
+                    setHorizonDraft(null);
+                  }}
+                  aria-pressed={displayTool === 'crop'}
+                  className={`px-2.5 py-1 rounded-md font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    displayTool === 'crop'
+                      ? 'bg-[#0F5C6E] text-white'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Crop className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Crop Box</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDisplayTool('straighten')}
+                  aria-pressed={displayTool === 'straighten'}
+                  title="Draw a line along a row or edge that should be horizontal"
+                  className={`px-2.5 py-1 rounded-md font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    displayTool === 'straighten'
+                      ? 'bg-amber-600 text-white'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Ruler className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Straighten Line</span>
+                </button>
+              </div>
             )}
           </div>
 
@@ -622,7 +802,11 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
 
                 {/* Selected Crop Frame with Dimmed Outside Scrim */}
                 <div
-                  onPointerDown={(e) => startDrag('move', e)}
+                  onPointerDown={
+                    mode === 'display' && displayTool === 'straighten'
+                      ? undefined
+                      : (e) => startDrag('move', e)
+                  }
                   style={{
                     left: `${activeRect.xPercent}%`,
                     top: `${activeRect.yPercent}%`,
@@ -630,7 +814,11 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                     height: `${activeRect.heightPercent}%`,
                     boxShadow: '0 0 0 9999px rgba(15, 23, 42, 0.56)',
                   }}
-                  className="absolute border-2 border-white shadow-sm cursor-move"
+                  className={`absolute border-2 border-white shadow-sm ${
+                    mode === 'display' && displayTool === 'straighten'
+                      ? 'pointer-events-none opacity-65'
+                      : 'cursor-move'
+                  }`}
                 >
                   {/* Alignment Rule-of-Thirds Gridlines */}
                   <div className="absolute inset-0 pointer-events-none">
@@ -640,58 +828,112 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                     <div className="absolute top-2/3 left-0 right-0 border-t border-white/35" />
                   </div>
 
-                  {/* Corner Resize Handles */}
-                  <button
-                    type="button"
-                    aria-label="Resize top-left corner"
-                    onPointerDown={(e) => startDrag('nw', e)}
-                    className="absolute -top-2 -left-2 w-4 h-4 rounded-full bg-[#0F5C6E] border-2 border-white shadow cursor-nwse-resize"
-                  />
-                  <button
-                    type="button"
-                    aria-label="Resize top-right corner"
-                    onPointerDown={(e) => startDrag('ne', e)}
-                    className="absolute -top-2 -right-2 w-4 h-4 rounded-full bg-[#0F5C6E] border-2 border-white shadow cursor-nesw-resize"
-                  />
-                  <button
-                    type="button"
-                    aria-label="Resize bottom-left corner"
-                    onPointerDown={(e) => startDrag('sw', e)}
-                    className="absolute -bottom-2 -left-2 w-4 h-4 rounded-full bg-[#0F5C6E] border-2 border-white shadow cursor-nesw-resize"
-                  />
-                  <button
-                    type="button"
-                    aria-label="Resize bottom-right corner"
-                    onPointerDown={(e) => startDrag('se', e)}
-                    className="absolute -bottom-2 -right-2 w-4 h-4 rounded-full bg-[#0F5C6E] border-2 border-white shadow cursor-nwse-resize"
-                  />
+                  {!(mode === 'display' && displayTool === 'straighten') && (
+                    <>
+                      {/* Corner Resize Handles */}
+                      <button
+                        type="button"
+                        aria-label="Resize top-left corner"
+                        onPointerDown={(e) => startDrag('nw', e)}
+                        className="absolute -top-2 -left-2 w-4 h-4 rounded-full bg-[#0F5C6E] border-2 border-white shadow cursor-nwse-resize"
+                      />
+                      <button
+                        type="button"
+                        aria-label="Resize top-right corner"
+                        onPointerDown={(e) => startDrag('ne', e)}
+                        className="absolute -top-2 -right-2 w-4 h-4 rounded-full bg-[#0F5C6E] border-2 border-white shadow cursor-nesw-resize"
+                      />
+                      <button
+                        type="button"
+                        aria-label="Resize bottom-left corner"
+                        onPointerDown={(e) => startDrag('sw', e)}
+                        className="absolute -bottom-2 -left-2 w-4 h-4 rounded-full bg-[#0F5C6E] border-2 border-white shadow cursor-nesw-resize"
+                      />
+                      <button
+                        type="button"
+                        aria-label="Resize bottom-right corner"
+                        onPointerDown={(e) => startDrag('se', e)}
+                        className="absolute -bottom-2 -right-2 w-4 h-4 rounded-full bg-[#0F5C6E] border-2 border-white shadow cursor-nwse-resize"
+                      />
 
-                  {/* Edge Resize Handles */}
-                  <button
-                    type="button"
-                    aria-label="Resize top edge"
-                    onPointerDown={(e) => startDrag('n', e)}
-                    className="absolute -top-1.5 left-1/2 -translate-x-1/2 w-6 h-3 rounded-full bg-white border border-slate-500 shadow cursor-ns-resize"
-                  />
-                  <button
-                    type="button"
-                    aria-label="Resize bottom edge"
-                    onPointerDown={(e) => startDrag('s', e)}
-                    className="absolute -bottom-1.5 left-1/2 -translate-x-1/2 w-6 h-3 rounded-full bg-white border border-slate-500 shadow cursor-ns-resize"
-                  />
-                  <button
-                    type="button"
-                    aria-label="Resize left edge"
-                    onPointerDown={(e) => startDrag('w', e)}
-                    className="absolute top-1/2 -left-1.5 -translate-y-1/2 w-3 h-6 rounded-full bg-white border border-slate-500 shadow cursor-ew-resize"
-                  />
-                  <button
-                    type="button"
-                    aria-label="Resize right edge"
-                    onPointerDown={(e) => startDrag('e', e)}
-                    className="absolute top-1/2 -right-1.5 -translate-y-1/2 w-3 h-6 rounded-full bg-white border border-slate-500 shadow cursor-ew-resize"
-                  />
+                      {/* Edge Resize Handles */}
+                      <button
+                        type="button"
+                        aria-label="Resize top edge"
+                        onPointerDown={(e) => startDrag('n', e)}
+                        className="absolute -top-1.5 left-1/2 -translate-x-1/2 w-6 h-3 rounded-full bg-white border border-slate-500 shadow cursor-ns-resize"
+                      />
+                      <button
+                        type="button"
+                        aria-label="Resize bottom edge"
+                        onPointerDown={(e) => startDrag('s', e)}
+                        className="absolute -bottom-1.5 left-1/2 -translate-x-1/2 w-6 h-3 rounded-full bg-white border border-slate-500 shadow cursor-ns-resize"
+                      />
+                      <button
+                        type="button"
+                        aria-label="Resize left edge"
+                        onPointerDown={(e) => startDrag('w', e)}
+                        className="absolute top-1/2 -left-1.5 -translate-y-1/2 w-3 h-6 rounded-full bg-white border border-slate-500 shadow cursor-ew-resize"
+                      />
+                      <button
+                        type="button"
+                        aria-label="Resize right edge"
+                        onPointerDown={(e) => startDrag('e', e)}
+                        className="absolute top-1/2 -right-1.5 -translate-y-1/2 w-3 h-6 rounded-full bg-white border border-slate-500 shadow cursor-ew-resize"
+                      />
+                    </>
+                  )}
                 </div>
+
+                {/* Drawn Straighten Horizon Line Overlay */}
+                {mode === 'display' && horizonDraft && (
+                  <>
+                    <svg
+                      viewBox="0 0 100 100"
+                      preserveAspectRatio="none"
+                      className="absolute inset-0 w-full h-full pointer-events-none z-20"
+                    >
+                      <line
+                        x1={0}
+                        y1={horizonDraft.startPct.y}
+                        x2={100}
+                        y2={horizonDraft.startPct.y}
+                        stroke="rgba(255,255,255,0.65)"
+                        strokeWidth="0.4"
+                        strokeDasharray="1.5 1.5"
+                      />
+                      <line
+                        x1={horizonDraft.startPct.x}
+                        y1={horizonDraft.startPct.y}
+                        x2={horizonDraft.endPct.x}
+                        y2={horizonDraft.endPct.y}
+                        stroke="#FFFFFF"
+                        strokeWidth="1.2"
+                        strokeLinecap="round"
+                      />
+                      <line
+                        x1={horizonDraft.startPct.x}
+                        y1={horizonDraft.startPct.y}
+                        x2={horizonDraft.endPct.x}
+                        y2={horizonDraft.endPct.y}
+                        stroke="#D97706"
+                        strokeWidth="0.7"
+                        strokeLinecap="round"
+                      />
+                    </svg>
+                    <div
+                      style={{
+                        left: `${Math.min(78, Math.max(22, (horizonDraft.startPct.x + horizonDraft.endPct.x) / 2))}%`,
+                        top: `${Math.max(8, Math.min(90, (horizonDraft.startPct.y + horizonDraft.endPct.y) / 2 - 6))}%`,
+                      }}
+                      className="absolute -translate-x-1/2 -translate-y-full pointer-events-none z-30 rounded-lg bg-slate-900/90 text-white px-2.5 py-1 text-[11px] font-mono-tabular font-semibold shadow-lg whitespace-nowrap"
+                    >
+                      Tilt {horizonDraft.angleDeg > 0 ? '+' : ''}
+                      {horizonDraft.angleDeg.toFixed(1)}° → Level {(-horizonDraft.angleDeg) > 0 ? '+' : ''}
+                      {(-horizonDraft.angleDeg).toFixed(1)}°
+                    </div>
+                  </>
+                )}
               </div>
             ) : (
               <p className="text-xs text-slate-500 dark:text-slate-400">Loading image...</p>
@@ -704,11 +946,90 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
               <>
                 <div className="space-y-1.5">
                   <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                    Crop Borders Out
+                    Straighten &amp; Crop
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                    Drag the white frame edges or draw a box around your knitting chart. Borders outside the frame are hidden in both the workspace and PDF exports.
+                    {displayTool === 'straighten'
+                      ? 'Click and drag across any row or border line that should be horizontal. Release to level the chart.'
+                      : 'Drag the white frame edges to hide margins, or switch to Straighten Line to level tilted photos.'}
                   </p>
+                </div>
+
+                {/* Straighten Angle Controls */}
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <label
+                      htmlFor="crop-rotation-input"
+                      className="font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1"
+                    >
+                      <MoveHorizontal className="w-3.5 h-3.5 text-[#0F5C6E] dark:text-sky-400" />
+                      <span>Level Angle</span>
+                    </label>
+                    <div className="inline-flex items-center gap-1">
+                      <input
+                        id="crop-rotation-input"
+                        type="number"
+                        min={-45}
+                        max={45}
+                        step={0.1}
+                        value={rotationDeg}
+                        onChange={(e) => {
+                          const v = parseFloat(e.target.value);
+                          if (!Number.isNaN(v)) {
+                            const next = clamp(round2(v), -45, 45);
+                            setDisplayRect((prev) => ({
+                              ...prev,
+                              rotationDeg: Math.abs(next) < 0.05 ? 0 : next,
+                            }));
+                          }
+                        }}
+                        className="w-16 h-7 px-1.5 text-right text-xs font-mono-tabular rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#0F5C6E]"
+                      />
+                      <span className="font-mono-tabular text-[11px] text-slate-500">°</span>
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min={-25}
+                    max={25}
+                    step={0.1}
+                    value={clamp(rotationDeg, -25, 25)}
+                    onChange={(e) => {
+                      const next = round2(parseFloat(e.target.value));
+                      setDisplayRect((prev) => ({
+                        ...prev,
+                        rotationDeg: Math.abs(next) < 0.05 ? 0 : next,
+                      }));
+                    }}
+                    aria-label="Fine tune straighten angle"
+                    className="w-full accent-[#0F5C6E]"
+                  />
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDisplayTool((t) => (t === 'straighten' ? 'crop' : 'straighten'))
+                      }
+                      className={`text-[11px] font-semibold cursor-pointer hover:underline ${
+                        displayTool === 'straighten'
+                          ? 'text-amber-700 dark:text-amber-400'
+                          : 'text-[#0F5C6E] dark:text-sky-400'
+                      }`}
+                    >
+                      {displayTool === 'straighten' ? 'Back to Crop Box' : 'Draw Horizon Line'}
+                    </button>
+                    {Math.abs(rotationDeg) >= 0.05 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDisplayRect((prev) => ({ ...prev, rotationDeg: 0 }))
+                        }
+                        className="text-[11px] font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                      >
+                        Reset 0°
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-1.5 text-[11px] font-mono-tabular text-slate-600 dark:text-slate-300">
@@ -739,7 +1060,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                 )}
 
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Original borders are preserved safely so you can widen or reset the crop anytime.
+                  Original borders and tilt are preserved safely so you can readjust or reset anytime.
                 </p>
               </>
             ) : (
@@ -780,7 +1101,9 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
         {/* Modal Footer */}
         <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/80 flex items-center justify-between gap-3 shrink-0">
           <p className="hidden sm:block text-xs text-slate-500 dark:text-slate-400">
-            Drag inside to reposition, drag handles to resize, or drag outside to draw a new box.
+            {mode === 'display' && displayTool === 'straighten'
+              ? 'Click and drag along a horizontal row or chart edge to level the image.'
+              : 'Drag inside to reposition, drag handles to resize, or drag outside to draw a new box.'}
           </p>
 
           <div className="flex items-center gap-2 ml-auto">

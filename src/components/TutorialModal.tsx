@@ -44,9 +44,9 @@ const TUTORIAL_STEPS: TutorialStep[] = [
           'Click Create Grid to build a custom stitch grid, upload knitting images or pick symbols, paint cells by clicking or dragging, and choose Private or Public visibility. Any custom grid pattern you own can be reopened and modified later with Edit Grid in the Pattern Library or canvas toolbar.',
       },
       {
-        heading: 'Crop Image Borders & Pick Thumbnails',
+        heading: 'Crop Image Borders, Straighten & Pick Thumbnails',
         detail:
-          'On uploaded image patterns, click Crop in the canvas toolbar (or Crop Borders in the Pattern Library) to trim margins and borders non-destructively—you can readjust or reset to the full image anytime. Owners can also click Thumb (or Thumb from Image) to pick a square portion of an uploaded image—or upload a separate photo—as the pattern thumbnail and pin patterns to the Quick-Switch Bar.',
+          'On uploaded image patterns, click Crop in the canvas toolbar (or Crop Borders in the Pattern Library) to trim margins and borders non-destructively—or switch to Straighten Line and draw a line along a tilted chart edge to level it horizontally. Owners can also click Thumb (or Thumb from Image) to pick a square portion of an uploaded image—or upload a separate photo—as the pattern thumbnail.',
       },
       {
         heading: 'Responsive Top Bar Menu',
@@ -56,10 +56,10 @@ const TUTORIAL_STEPS: TutorialStep[] = [
       {
         heading: 'Zoom, Navigate Pages & Lock Cursors',
         detail:
-          'Use the canvas toolbar to zoom in or out, page through multi-page PDFs, and toggle the Lock button whenever you want to keep cursor lines safely in place while knitting.',
+          'Use the canvas toolbar to zoom in or out, page through multi-page PDFs, drag anywhere along the horizontal row line or vertical stitch line to reposition them, and toggle Lock whenever you want to keep cursor lines safely in place.',
       },
     ],
-    tip: 'Click your current pattern name in the top bar anytime to search the Pattern Library, crop image borders, toggle Public/Private visibility, or edit saved grid patterns.',
+    tip: 'Click your current pattern name in the top bar anytime to search the Pattern Library, crop or straighten images, toggle Public/Private visibility, or edit saved grid patterns.',
   },
   {
     id: 'counters',
@@ -70,7 +70,7 @@ const TUTORIAL_STEPS: TutorialStep[] = [
       {
         heading: 'Row & Stitch Tracking',
         detail:
-          'Tap + / - (or use keyboard Arrow Up/Down for rows and Left/Right to nudge the stitch line). Toggle Move Row Line or Link stitch line to automatically advance the cursor lines on the chart.',
+          'Tap + / - (or use keyboard Arrow Up/Down for rows and Left/Right to nudge the stitch line). Drag anywhere along the row or stitch line on the chart, or toggle Move Row Line / Link line to advance cursors automatically.',
       },
       {
         heading: 'Bottom → Top vs Top → Bottom',
@@ -94,7 +94,7 @@ const TUTORIAL_STEPS: TutorialStep[] = [
       {
         heading: 'Draw Grid Box Calibration',
         detail:
-          'Open Tune in the Counter Panel and click Draw Grid Box (or Calibrate Grid in the canvas toolbar). Drag a rectangle over a grid area of your chart, then type the number of Rows and Columns inside that box.',
+          'Open Tune in the Counter Panel and click Grid Box Calibrate (or Calibrate Grid in the canvas toolbar). Drag a rectangle over a grid area of your chart, then type the number of Rows and Columns inside that box.',
       },
       {
         heading: 'Auto-Calculated Step & Band Sizes',
@@ -112,18 +112,18 @@ const TUTORIAL_STEPS: TutorialStep[] = [
   {
     id: 'notes',
     title: '4. Margin Notes & Annotated PDF Export',
-    summary: 'Pin notes right onto chart stitches or rows and export a clean annotated PDF.',
+    summary: 'Pin notes right onto chart stitches or rows and view them directly beside the pattern.',
     icon: <MessageSquareText className="w-5 h-5 text-[#0F5C6E] dark:text-sky-400" />,
     points: [
       {
         heading: 'Pinning Notes to Your Cursor',
         detail:
-          'Place the crosshair over a cable crossing or yarn change (drag the handles or enable Tap to Place / double-click), write your note, and click Add Note. Numbered markers appear directly on the pattern and along the right edge.',
+          'Place the crosshair over a cable crossing or yarn change (drag anywhere along the row/stitch lines, drag the crosshair, or enable Tap to Place), write your note, and click Add Note. Notes appear directly to the right of your pattern image.',
       },
       {
         heading: 'Jumping Between Pattern & Notes',
         detail:
-          'Click any numbered marker on the pattern to highlight that note and focus it in the Notes panel, or click the crosshair icon on a note card to jump the cursor straight back to that spot.',
+          'Click any numbered marker on the pattern to highlight that note and focus it in the Pattern Notes panel, or click the crosshair icon on a note card to jump the cursor straight back to that spot.',
       },
       {
         heading: 'Export PDF with Custom Filename',

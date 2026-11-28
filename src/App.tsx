@@ -1215,7 +1215,7 @@ export default function App() {
                 handleJumpToNote(note);
                 if (window.innerWidth < 400) {
                   setMobileSheet('notes');
-                } else if (rightRailMode === 'counters') {
+                } else if (window.innerWidth < 1024 && rightRailMode === 'counters') {
                   setRightRailMode('split');
                 }
               }}
@@ -1223,14 +1223,69 @@ export default function App() {
           )}
         </div>
 
-        {/* Desktop Side Rail (>= 400px): Stitch/Row Counters + Margin Notes */}
-        <aside className="hidden min-[400px]:flex min-[400px]:flex-col w-[196px] sm:w-[272px] md:w-[330px] lg:w-[380px] xl:w-[416px] shrink-0 border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 min-h-0">
-          <div className="px-2 sm:px-4 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 bg-slate-50/70 dark:bg-slate-900">
+        {/* Dedicated Notes Column immediately to the right of the pattern image (>= 1024px) */}
+        <aside
+          aria-label="Pattern margin notes"
+          className="hidden lg:flex lg:flex-col w-[248px] xl:w-[292px] shrink-0 border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 min-h-0"
+        >
+          <NotesPanel
+            notes={activeProject.notes}
+            currentPage={activeProject.currentPage}
+            pageCount={activeProject.pageCount}
+            currentRow={activeProject.counters.rowCount}
+            currentStitch={activeProject.counters.stitchCount}
+            cursorXPercent={activeProject.cursor.xPercent}
+            cursorYPercent={activeProject.cursor.yPercent}
+            activeNoteId={activeNoteId}
+            isExporting={isExporting}
+            onAddNote={handleAddNote}
+            onUpdateNote={handleUpdateNote}
+            onDeleteNote={handleDeleteNote}
+            onJumpToNote={handleJumpToNote}
+            onExportPdf={handleExportPdf}
+          />
+        </aside>
+
+        {/* Dedicated Counters Column (>= 1024px) */}
+        <aside
+          aria-label="Row and stitch counters"
+          className="hidden lg:flex lg:flex-col w-[252px] xl:w-[284px] shrink-0 border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 min-h-0"
+        >
+          <div className="px-3 py-1.5 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between text-[11px] font-mono-tabular text-slate-400 dark:text-slate-500 bg-slate-50/70 dark:bg-slate-900">
+            <span className="truncate">@{currentUser.username}</span>
+            <span className="shrink-0">
+              {syncStatus === 'pending'
+                ? 'Auto-saving...'
+                : syncStatus === 'saving'
+                ? 'Syncing...'
+                : syncStatus === 'offline'
+                ? 'Offline'
+                : 'Synced'}
+            </span>
+          </div>
+          <div className="flex-1 min-h-0 overflow-y-auto">
+            <CounterPanel
+              counters={activeProject.counters}
+              cursor={activeProject.cursor}
+              isCalibratingBox={isCalibratingBox}
+              onStartBoxCalibration={() => setIsCalibratingBox((v) => !v)}
+              onStepRow={handleStepRow}
+              onStepStitch={handleStepStitch}
+              onCountersChange={handleCountersChange}
+              onCursorChange={handleCursorChange}
+              onNudgeCursor={handleNudgeCursor}
+            />
+          </div>
+        </aside>
+
+        {/* Compact Side Rail (400px - 1023px): Split View with Counters + Margin Notes right of image */}
+        <aside className="hidden min-[400px]:flex min-[400px]:flex-col lg:hidden w-[196px] sm:w-[272px] md:w-[320px] shrink-0 border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 min-h-0">
+          <div className="px-2 sm:px-3 py-1.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 bg-slate-50/70 dark:bg-slate-900">
             <div className="grid grid-cols-3 w-full rounded-lg bg-slate-200/70 dark:bg-slate-800 p-0.5">
               <button
                 type="button"
                 onClick={() => setRightRailMode('split')}
-                className={`py-1.5 text-[11px] sm:text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                className={`py-1 text-[11px] sm:text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                   rightRailMode === 'split'
                     ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
                     : 'text-slate-600 dark:text-slate-400'
@@ -1242,7 +1297,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setRightRailMode('counters')}
-                className={`py-1.5 text-[11px] sm:text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                className={`py-1 text-[11px] sm:text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                   rightRailMode === 'counters'
                     ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
                     : 'text-slate-600 dark:text-slate-400'
@@ -1253,7 +1308,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setRightRailMode('notes')}
-                className={`py-1.5 text-[11px] sm:text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                className={`py-1 text-[11px] sm:text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                   rightRailMode === 'notes'
                     ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
                     : 'text-slate-600 dark:text-slate-400'
@@ -1264,7 +1319,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="px-2.5 sm:px-4 py-1.5 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between text-[11px] font-mono-tabular text-slate-400 dark:text-slate-500">
+          <div className="px-2.5 sm:px-3 py-1 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between text-[11px] font-mono-tabular text-slate-400 dark:text-slate-500">
             <span className="truncate">@{currentUser.username}</span>
             <span className="shrink-0">
               {syncStatus === 'pending'
@@ -1283,7 +1338,7 @@ export default function App() {
                 className={
                   rightRailMode === 'counters'
                     ? 'flex-1 overflow-y-auto'
-                    : 'shrink-0 border-b border-slate-200 dark:border-slate-800 max-h-[54%] overflow-y-auto'
+                    : 'shrink-0 border-b border-slate-200 dark:border-slate-800 max-h-[50%] overflow-y-auto'
                 }
               >
                 <CounterPanel

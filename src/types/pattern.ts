@@ -8,6 +8,7 @@ export interface ImageCropRect {
   yPercent: number;
   widthPercent: number;
   heightPercent: number;
+  rotationDeg?: number;
 }
 
 export interface CursorState {

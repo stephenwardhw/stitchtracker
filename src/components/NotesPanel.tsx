@@ -92,22 +92,22 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
   return (
     <div className="flex flex-col h-full min-h-0">
       {/* Header & Filter */}
-      <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
-        <div>
-          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-            Pattern Margin Notes
+      <div className="px-3 py-2.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          <h2 className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+            Pattern Notes
           </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 font-mono-tabular">
-            {notes.length} {notes.length === 1 ? 'note' : 'notes'} · Exported beside pattern
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono-tabular truncate">
+            {notes.length} {notes.length === 1 ? 'note' : 'notes'} · Margin view
           </p>
         </div>
 
         {pageCount > 1 && (
-          <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-50 dark:bg-slate-800/70">
+          <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 p-0.5 bg-slate-50 dark:bg-slate-800/70 shrink-0">
             <button
               type="button"
               onClick={() => setScopeFilter('all')}
-              className={`px-2 py-1 text-[11px] font-medium rounded-md cursor-pointer ${
+              className={`px-2 py-0.5 text-[11px] font-medium rounded-md cursor-pointer ${
                 scopeFilter === 'all'
                   ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
                   : 'text-slate-500 dark:text-slate-400'
@@ -118,7 +118,7 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
             <button
               type="button"
               onClick={() => setScopeFilter('page')}
-              className={`px-2 py-1 text-[11px] font-medium rounded-md cursor-pointer ${
+              className={`px-2 py-0.5 text-[11px] font-medium rounded-md cursor-pointer ${
                 scopeFilter === 'page'
                   ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
                   : 'text-slate-500 dark:text-slate-400'
@@ -131,7 +131,7 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
       </div>
 
       {/* Add Note Composer */}
-      <form onSubmit={handleSubmit} className="p-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60">
+      <form onSubmit={handleSubmit} className="p-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60">
         <label htmlFor="margin-note-input" className="sr-only">
           Add a margin note at current cursor position
         </label>
@@ -140,26 +140,26 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
           rows={2}
           value={draftText}
           onChange={(e) => setDraftText(e.target.value)}
-          placeholder="Add a note for this section (e.g., Switch to 4mm needles after rib)..."
-          className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-[#0F5C6E] resize-none"
+          placeholder="Add a note for this row/section..."
+          className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs sm:text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-[#0F5C6E] resize-none"
         />
-        <div className="mt-2.5 flex items-center justify-between gap-2">
-          <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+        <div className="mt-2 flex items-center justify-between gap-2">
+          <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer select-none min-w-0">
             <input
               type="checkbox"
               checked={stampRow}
               onChange={(e) => setStampRow(e.target.checked)}
-              className="w-4 h-4 rounded accent-[#0F5C6E]"
+              className="w-3.5 h-3.5 rounded accent-[#0F5C6E] shrink-0"
             />
-            <span className="font-mono-tabular">
-              Tag Row {currentRow} · {Math.round(cursorYPercent)}%
+            <span className="font-mono-tabular truncate">
+              Row {currentRow} · {Math.round(cursorYPercent)}%
             </span>
           </label>
 
           <button
             type="submit"
             disabled={!draftText.trim()}
-            className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-lg bg-[#0F5C6E] hover:bg-[#0D4B59] disabled:opacity-40 text-white text-xs font-semibold transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg bg-[#0F5C6E] hover:bg-[#0D4B59] disabled:opacity-40 text-white text-xs font-semibold transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap shrink-0"
           >
             <Plus className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Add Note</span>
@@ -170,9 +170,9 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
       {/* Notes Feed */}
       <div className="flex-1 overflow-y-auto divide-y divide-slate-200 dark:divide-slate-800">
         {visibleNotes.length === 0 ? (
-          <div className="p-6 text-center">
-            <p className="text-sm font-medium text-slate-700 dark:text-slate-300">No margin notes yet</p>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+          <div className="p-4 text-center">
+            <p className="text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-300">No margin notes yet</p>
+            <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
               Position your horizontal cursor on the pattern and jot down yarn changes, stitch reminders, or sizing adjustments.
             </p>
           </div>
@@ -192,7 +192,7 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
                 ref={(el) => {
                   noteRefs.current[note.id] = el;
                 }}
-                className={`p-4 transition-colors ${
+                className={`p-3 transition-colors ${
                   isSelected
                     ? 'bg-[#0F5C6E]/8 dark:bg-sky-500/12 ring-1 ring-inset ring-[#0F5C6E]/35 dark:ring-sky-400/35'
                     : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/40'
@@ -208,20 +208,20 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
                         value={editRowStr}
                         onChange={(e) => setEditRowStr(e.target.value)}
                         placeholder="Optional"
-                        className="w-20 h-8 px-2 text-xs font-mono-tabular rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                        className="w-20 h-7 px-2 text-xs font-mono-tabular rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
                       />
                     </div>
                     <textarea
                       rows={3}
                       value={editText}
                       onChange={(e) => setEditText(e.target.value)}
-                      className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-2 text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0F5C6E]"
+                      className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs sm:text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0F5C6E]"
                     />
                     <div className="flex items-center justify-end gap-2">
                       <button
                         type="button"
                         onClick={() => setEditingId(null)}
-                        className="inline-flex items-center gap-1 min-h-[34px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer"
+                        className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer"
                       >
                         <X className="w-3.5 h-3.5" />
                         Cancel
@@ -229,7 +229,7 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
                       <button
                         type="button"
                         onClick={() => saveEdit(note.id)}
-                        className="inline-flex items-center gap-1 min-h-[34px] px-3 rounded-lg bg-[#0F5C6E] text-white text-xs font-semibold cursor-pointer"
+                        className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-[#0F5C6E] text-white text-xs font-semibold cursor-pointer"
                       >
                         <Check className="w-3.5 h-3.5" />
                         Save
@@ -238,40 +238,40 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
                   </div>
                 ) : (
                   <div>
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 text-xs font-mono-tabular text-slate-500 dark:text-slate-400">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1 text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400 min-w-0">
                         <span className="font-semibold text-amber-700 dark:text-amber-400">#{pageMarkerNum}</span>
                         <span aria-hidden="true">·</span>
                         {pageCount > 1 && (
                           <>
-                            <span>Page {note.pageNumber}</span>
+                            <span>P{note.pageNumber}</span>
                             <span aria-hidden="true">·</span>
                           </>
                         )}
                         {note.rowNumber !== null && (
                           <>
                             <span className="font-semibold text-[#0F5C6E] dark:text-sky-400">
-                              Row {note.rowNumber}
+                              R{note.rowNumber}
                             </span>
                             <span aria-hidden="true">·</span>
                           </>
                         )}
                         {note.stitchNumber !== null && (
                           <>
-                            <span>St {note.stitchNumber}</span>
+                            <span>St{note.stitchNumber}</span>
                             <span aria-hidden="true">·</span>
                           </>
                         )}
                         <span>{Math.round(note.yPercent)}%</span>
                       </div>
 
-                      <div className="flex items-center gap-0.5">
+                      <div className="flex items-center gap-0.5 shrink-0">
                         <button
                           type="button"
                           onClick={() => onJumpToNote(note)}
                           title="Move cursor to this note's spot"
                           aria-label="Move cursor to this note"
-                          className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg text-slate-500 hover:text-[#0F5C6E] hover:bg-slate-100 dark:text-slate-400 dark:hover:text-sky-400 dark:hover:bg-slate-800 cursor-pointer"
+                          className="w-7 h-7 flex items-center justify-center rounded-md text-slate-500 hover:text-[#0F5C6E] hover:bg-slate-100 dark:text-slate-400 dark:hover:text-sky-400 dark:hover:bg-slate-800 cursor-pointer"
                         >
                           <Crosshair className="w-3.5 h-3.5" />
                         </button>
@@ -280,7 +280,7 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
                           onClick={() => startEdit(note)}
                           title="Edit note"
                           aria-label="Edit note"
-                          className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800 cursor-pointer"
+                          className="w-7 h-7 flex items-center justify-center rounded-md text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800 cursor-pointer"
                         >
                           <Pencil className="w-3.5 h-3.5" />
                         </button>
@@ -289,14 +289,14 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
                           onClick={() => setPendingDeleteNote(note)}
                           title="Delete note"
                           aria-label="Delete note"
-                          className="min-w-[34px] min-h-[34px] flex items-center justify-center rounded-lg text-slate-500 hover:text-red-600 hover:bg-red-50 dark:text-slate-400 dark:hover:text-red-400 dark:hover:bg-red-950/50 cursor-pointer"
+                          className="w-7 h-7 flex items-center justify-center rounded-md text-slate-500 hover:text-red-600 hover:bg-red-50 dark:text-slate-400 dark:hover:text-red-400 dark:hover:bg-red-950/50 cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </div>
                     </div>
 
-                    <p className="mt-1.5 text-sm text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
+                    <p className="mt-1 text-xs sm:text-sm text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
                       {note.text}
                     </p>
                   </div>
@@ -308,15 +308,15 @@ export const NotesPanel: React.FC<NotesPanelProps> = ({
       </div>
 
       {/* Bottom Combined PDF Export CTA */}
-      <div className="p-4 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+      <div className="p-2.5 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
         <button
           type="button"
           onClick={onExportPdf}
           disabled={isExporting}
-          className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 text-sm font-semibold transition-colors cursor-pointer disabled:opacity-50"
+          className="w-full h-9 inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-900 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
         >
-          <FileDown className="w-4 h-4" aria-hidden="true" />
-          <span>{isExporting ? 'Building Annotated PDF...' : 'Save Pattern + Notes as PDF'}</span>
+          <FileDown className="w-3.5 h-3.5" aria-hidden="true" />
+          <span className="truncate">{isExporting ? 'Building PDF...' : 'Save Pattern + Notes PDF'}</span>
         </button>
       </div>
 

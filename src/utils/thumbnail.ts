@@ -21,14 +21,59 @@ async function decodeImageFromUrl(url: string, errorMessage: string): Promise<HT
   });
 }
 
-function resolveCropPixels(
+function renderRotatedSource(
   img: HTMLImageElement,
-  crop?: ImageCropRect | null
-): { sx: number; sy: number; sw: number; sh: number; natW: number; natH: number } {
+  rotationDeg: number,
+  maxDim = 4096
+): { source: CanvasImageSource; width: number; height: number } {
   const natW = Math.max(1, img.naturalWidth || img.width || 1000);
   const natH = Math.max(1, img.naturalHeight || img.height || 1000);
+  const clampedRot = Math.max(-45, Math.min(45, Number.isFinite(rotationDeg) ? rotationDeg : 0));
+  if (Math.abs(clampedRot) < 0.05) {
+    return { source: img, width: natW, height: natH };
+  }
+
+  const rad = (clampedRot * Math.PI) / 180;
+  const cos = Math.abs(Math.cos(rad));
+  const sin = Math.abs(Math.sin(rad));
+  const rawRotW = natW * cos + natH * sin;
+  const rawRotH = natW * sin + natH * cos;
+  const limitScale = Math.min(1, maxDim / Math.max(rawRotW, rawRotH));
+  const rotW = Math.max(1, Math.round(rawRotW * limitScale));
+  const rotH = Math.max(1, Math.round(rawRotH * limitScale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = rotW;
+  canvas.height = rotH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return { source: img, width: natW, height: natH };
+  }
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, rotW, rotH);
+  ctx.translate(rotW / 2, rotH / 2);
+  ctx.rotate(rad);
+  ctx.drawImage(
+    img,
+    (-natW * limitScale) / 2,
+    (-natH * limitScale) / 2,
+    natW * limitScale,
+    natH * limitScale
+  );
+
+  return { source: canvas, width: rotW, height: rotH };
+}
+
+function resolveCropPixels(
+  srcW: number,
+  srcH: number,
+  crop?: ImageCropRect | null
+): { sx: number; sy: number; sw: number; sh: number } {
+  const natW = Math.max(1, srcW);
+  const natH = Math.max(1, srcH);
   if (!crop) {
-    return { sx: 0, sy: 0, sw: natW, sh: natH, natW, natH };
+    return { sx: 0, sy: 0, sw: natW, sh: natH };
   }
   const xPct = Math.max(0, Math.min(99, crop.xPercent));
   const yPct = Math.max(0, Math.min(99, crop.yPercent));
@@ -39,7 +84,7 @@ function resolveCropPixels(
   const sy = Math.max(0, Math.min(natH - 1, Math.round((yPct / 100) * natH)));
   const sw = Math.max(1, Math.min(natW - sx, Math.round((wPct / 100) * natW)));
   const sh = Math.max(1, Math.min(natH - sy, Math.round((hPct / 100) * natH)));
-  return { sx, sy, sw, sh, natW, natH };
+  return { sx, sy, sw, sh };
 }
 
 export async function fileToThumbnailDataUrl(file: File, size = 160): Promise<string> {
@@ -91,7 +136,8 @@ export async function cropImageBufferToThumbnailDataUrl(
   const objectUrl = URL.createObjectURL(blob);
   try {
     const img = await decodeImageFromUrl(objectUrl, 'Unable to decode pattern image.');
-    const { sx, sy, sw, sh } = resolveCropPixels(img, crop);
+    const rotated = renderRotatedSource(img, crop.rotationDeg ?? 0);
+    const { sx, sy, sw, sh } = resolveCropPixels(rotated.width, rotated.height, crop);
 
     const canvas = document.createElement('canvas');
     canvas.width = size;
@@ -110,7 +156,7 @@ export async function cropImageBufferToThumbnailDataUrl(
 
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, size, size);
-    ctx.drawImage(img, sx, sy, sw, sh, dx, dy, drawW, drawH);
+    ctx.drawImage(rotated.source, sx, sy, sw, sh, dx, dy, drawW, drawH);
 
     return canvasToThumbnailDataUrl(canvas);
   } finally {
@@ -128,7 +174,8 @@ export async function cropImageBufferToCanvas(
   const objectUrl = URL.createObjectURL(blob);
   try {
     const img = await decodeImageFromUrl(objectUrl, 'Unable to decode pattern image.');
-    const { sx, sy, sw, sh } = resolveCropPixels(img, crop);
+    const rotated = renderRotatedSource(img, crop?.rotationDeg ?? 0, maxDim);
+    const { sx, sy, sw, sh } = resolveCropPixels(rotated.width, rotated.height, crop);
 
     const limitScale = Math.min(1, maxDim / Math.max(sw, sh));
     const outW = Math.max(1, Math.round(sw * limitScale));
@@ -144,7 +191,7 @@ export async function cropImageBufferToCanvas(
 
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, outW, outH);
-    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, outW, outH);
+    ctx.drawImage(rotated.source, sx, sy, sw, sh, 0, 0, outW, outH);
 
     return { canvas, width: outW, height: outH };
   } finally {
@@ -155,9 +202,10 @@ export async function cropImageBufferToCanvas(
 export async function cropImageBufferToBlobUrl(
   buffer: ArrayBuffer,
   mimeType: string,
-  crop: ImageCropRect
+  crop: ImageCropRect,
+  maxDim = 4096
 ): Promise<{ url: string; width: number; height: number }> {
-  const { canvas, width, height } = await cropImageBufferToCanvas(buffer, mimeType, crop);
+  const { canvas, width, height } = await cropImageBufferToCanvas(buffer, mimeType, crop, maxDim);
   const blob = await new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Failed to crop image.'))), 'image/png');
   });

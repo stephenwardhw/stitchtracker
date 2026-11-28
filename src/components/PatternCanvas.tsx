@@ -177,13 +177,21 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
     return () => ro.disconnect();
   }, []);
 
-  // Load Image URL when sourceType === 'image', applying non-destructive border crop if set
+  // Load Image URL when sourceType === 'image', applying non-destructive border crop & straighten if set
   const cropX = cursor.imageCrop?.xPercent ?? 0;
   const cropY = cursor.imageCrop?.yPercent ?? 0;
   const cropW = cursor.imageCrop?.widthPercent ?? 100;
   const cropH = cursor.imageCrop?.heightPercent ?? 100;
+  const cropRotDeg = cursor.imageCrop?.rotationDeg ?? 0;
   const hasActiveCrop =
-    Boolean(cursor.imageCrop) && !(cropX <= 0.15 && cropY <= 0.15 && cropW >= 99.7 && cropH >= 99.7);
+    Boolean(cursor.imageCrop) &&
+    !(
+      Math.abs(cropRotDeg) < 0.05 &&
+      cropX <= 0.15 &&
+      cropY <= 0.15 &&
+      cropW >= 99.7 &&
+      cropH >= 99.7
+    );
 
   useEffect(() => {
     if (sourceType !== 'image') {
@@ -200,6 +208,7 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
         yPercent: cropY,
         widthPercent: cropW,
         heightPercent: cropH,
+        rotationDeg: cropRotDeg,
       })
         .then(({ url }) => {
           if (cancelled) {
@@ -227,7 +236,7 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
         URL.revokeObjectURL(activeObjectUrl);
       }
     };
-  }, [projectId, sourceType, mimeType, fileData, hasActiveCrop, cropX, cropY, cropW, cropH]);
+  }, [projectId, sourceType, mimeType, fileData, hasActiveCrop, cropX, cropY, cropW, cropH, cropRotDeg]);
 
   // Load PDF document when sourceType === 'pdf'
   useEffect(() => {
@@ -950,7 +959,7 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
                 );
               })}
 
-            {/* Horizontal Row Cursor (with matching borders) */}
+            {/* Horizontal Row Cursor (with matching borders — draggable anywhere along the line) */}
             {cursor.showHorizontal && (
               <div
                 style={{
@@ -959,7 +968,25 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
                 }}
                 className={`absolute left-0 right-0 -translate-y-1/2 z-10 pointer-events-none border-y ${palette.bandBorder} ${palette.bandBg}`}
               >
-                <div className={`absolute left-0 right-0 top-1/2 -translate-y-1/2 h-[2px] ${palette.lineBg} opacity-90`} />
+                {!cursor.locked && !isCalibratingBox && (
+                  <div
+                    role="slider"
+                    aria-label="Drag anywhere along horizontal row line"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.round(cursor.yPercent)}
+                    title="Drag anywhere along the row line to move it"
+                    onPointerDown={handleStartDrag('y')}
+                    onPointerMove={handleDragMove('y')}
+                    onPointerUp={handleEndDrag}
+                    onPointerCancel={handleEndDrag}
+                    onClick={(e) => e.stopPropagation()}
+                    style={{ touchAction: 'none' }}
+                    className="pointer-events-auto absolute left-0 right-0 top-1/2 -translate-y-1/2 h-full min-h-[20px] cursor-ns-resize"
+                  />
+                )}
+
+                <div className={`pointer-events-none absolute left-0 right-0 top-1/2 -translate-y-1/2 h-[2px] ${palette.lineBg} opacity-90`} />
 
                 {!cursor.locked && !isCalibratingBox && (
                   <button
@@ -968,6 +995,7 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
                     onPointerMove={handleDragMove('y')}
                     onPointerUp={handleEndDrag}
                     onPointerCancel={handleEndDrag}
+                    onClick={(e) => e.stopPropagation()}
                     aria-label="Drag horizontal row cursor"
                     style={{ touchAction: 'none' }}
                     className="pointer-events-auto absolute left-0 top-1/2 -translate-y-1/2 -translate-x-2 min-w-[44px] min-h-[44px] flex items-center justify-center cursor-ns-resize group focus-visible:outline-2 focus-visible:outline-offset-2"
@@ -988,6 +1016,7 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
                     onPointerMove={handleDragMove('y')}
                     onPointerUp={handleEndDrag}
                     onPointerCancel={handleEndDrag}
+                    onClick={(e) => e.stopPropagation()}
                     aria-label="Drag horizontal row cursor from right edge"
                     style={{ touchAction: 'none' }}
                     className="pointer-events-auto absolute right-3 top-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] flex items-center justify-end cursor-ns-resize"
@@ -1000,7 +1029,7 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
               </div>
             )}
 
-            {/* Vertical Stitch Cursor (with matching band background, borders, and adjustable width) */}
+            {/* Vertical Stitch Cursor (with matching band, borders — draggable anywhere along the line) */}
             {cursor.showVertical && (
               <div
                 style={{
@@ -1009,7 +1038,25 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
                 }}
                 className={`absolute top-0 bottom-0 -translate-x-1/2 z-10 pointer-events-none border-x ${palette.bandBorder} ${palette.bandBg}`}
               >
-                <div className={`absolute top-0 bottom-0 left-1/2 -translate-x-1/2 w-[2px] ${palette.lineBg} opacity-85`} />
+                {!cursor.locked && !isCalibratingBox && (
+                  <div
+                    role="slider"
+                    aria-label="Drag anywhere along vertical stitch line"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.round(cursor.xPercent)}
+                    title="Drag anywhere along the stitch line to move it"
+                    onPointerDown={handleStartDrag('x')}
+                    onPointerMove={handleDragMove('x')}
+                    onPointerUp={handleEndDrag}
+                    onPointerCancel={handleEndDrag}
+                    onClick={(e) => e.stopPropagation()}
+                    style={{ touchAction: 'none' }}
+                    className="pointer-events-auto absolute top-0 bottom-0 left-1/2 -translate-x-1/2 w-full min-w-[20px] cursor-ew-resize"
+                  />
+                )}
+
+                <div className={`pointer-events-none absolute top-0 bottom-0 left-1/2 -translate-x-1/2 w-[2px] ${palette.lineBg} opacity-85`} />
 
                 {!cursor.locked && !isCalibratingBox && (
                   <button
@@ -1018,6 +1065,7 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
                     onPointerMove={handleDragMove('x')}
                     onPointerUp={handleEndDrag}
                     onPointerCancel={handleEndDrag}
+                    onClick={(e) => e.stopPropagation()}
                     aria-label="Drag vertical stitch cursor"
                     style={{ touchAction: 'none' }}
                     className="pointer-events-auto absolute top-0 left-1/2 -translate-x-1/2 -translate-y-2 min-w-[44px] min-h-[44px] flex items-start justify-center cursor-ew-resize"
@@ -1038,6 +1086,7 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
                     onPointerMove={handleDragMove('x')}
                     onPointerUp={handleEndDrag}
                     onPointerCancel={handleEndDrag}
+                    onClick={(e) => e.stopPropagation()}
                     aria-label="Drag vertical stitch cursor from bottom edge"
                     style={{ touchAction: 'none' }}
                     className="pointer-events-auto absolute bottom-0 left-1/2 -translate-x-1/2 translate-y-2 min-w-[44px] min-h-[44px] flex items-end justify-center cursor-ew-resize"
@@ -1061,6 +1110,7 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
                 onPointerMove={handleDragMove('xy')}
                 onPointerUp={handleEndDrag}
                 onPointerCancel={handleEndDrag}
+                onClick={(e) => e.stopPropagation()}
                 aria-label="Drag crosshair intersection"
                 style={{
                   left: `${cursor.xPercent}%`,
