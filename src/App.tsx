@@ -758,8 +758,8 @@ export default function App() {
     if (!target) {
       throw new Error('Pattern not found.');
     }
-    if (target.sourceType !== 'image') {
-      throw new Error('Cropping is supported for image patterns.');
+    if (target.sourceType !== 'image' && target.sourceType !== 'pdf') {
+      throw new Error('Cropping is supported for image and PDF patterns.');
     }
     if (mode === 'thumbnail' && target.isOwner === false) {
       throw new Error('Only the pattern owner can update the pattern thumbnail.');
@@ -811,6 +811,59 @@ export default function App() {
       crop
         ? 'Applied display crop — borders hidden.'
         : 'Restored full uploaded pattern image.'
+    );
+  };
+
+  const handleApplyPdfPageCrops = async (
+    projectId: string,
+    pageCrops: Record<string, ImageCropRect> | null,
+    viewedPage?: number
+  ) => {
+    const user = currentUserRef.current;
+    if (!user) return;
+    const now = Date.now();
+    let updatedTarget: PatternProject | null = null;
+    setProjects((prev) =>
+      prev.map((p) => {
+        if (p.id !== projectId) return p;
+        const nextPage =
+          typeof viewedPage === 'number' && viewedPage >= 1
+            ? Math.min(Math.max(1, p.pageCount || viewedPage), viewedPage)
+            : p.currentPage;
+        updatedTarget = {
+          ...p,
+          currentPage: nextPage,
+          cursor: {
+            ...p.cursor,
+            pageCrops,
+          },
+          updatedAt: now,
+        };
+        return updatedTarget;
+      })
+    );
+
+    if (updatedTarget) {
+      const targetProj = updatedTarget as PatternProject;
+      await cacheProjectForUser(user.id, targetProj);
+      if (projectId === activeProjectIdRef.current) {
+        setDirtyRevision((r) => r + 1);
+      } else {
+        await savePatternStateToServer(projectId, {
+          currentPage: targetProj.currentPage,
+          pageCount: targetProj.pageCount,
+          cursor: targetProj.cursor,
+          counters: targetProj.counters,
+          notes: targetProj.notes,
+        }).catch(() => {});
+      }
+    }
+
+    const editedCount = pageCrops ? Object.keys(pageCrops).length : 0;
+    showToast(
+      editedCount > 0
+        ? `Applied crop & alignment to ${editedCount} PDF ${editedCount === 1 ? 'page' : 'pages'}.`
+        : 'Restored full original PDF pages.'
     );
   };
 
@@ -1586,7 +1639,7 @@ export default function App() {
         onPdfExported={(fileName) => showToast(`Exported ${fileName}.`)}
       />
 
-      {/* Image Border Cropper & Thumbnail Region Selector */}
+      {/* Image & PDF Page Cropper + Thumbnail Region Selector */}
       {(() => {
         const cropProject = cropModalTarget
           ? projects.find((p) => p.id === cropModalTarget.projectId) || null
@@ -1595,15 +1648,23 @@ export default function App() {
           <ImageCropModal
             isOpen={Boolean(cropModalTarget && cropProject && cropProject.fileData.byteLength > 0)}
             patternName={cropProject?.name || ''}
+            sourceType={cropProject?.sourceType || 'image'}
             fileData={cropProject?.fileData || new ArrayBuffer(0)}
             mimeType={cropProject?.mimeType || 'image/png'}
+            pageCount={cropProject?.pageCount || 1}
+            initialPage={cropProject?.currentPage || 1}
             initialMode={cropModalTarget?.mode || 'display'}
             initialDisplayCrop={cropProject?.cursor.imageCrop}
+            initialPageCrops={cropProject?.cursor.pageCrops}
             canSaveThumbnail={cropProject ? cropProject.isOwner !== false : false}
             onClose={() => setCropModalTarget(null)}
             onApplyDisplayCrop={async (crop) => {
               if (!cropProject) return;
               await handleApplyDisplayCrop(cropProject.id, crop);
+            }}
+            onApplyPdfPageCrops={async (pageCrops, viewedPage) => {
+              if (!cropProject) return;
+              await handleApplyPdfPageCrops(cropProject.id, pageCrops, viewedPage);
             }}
             onSaveThumbnail={async (thumbUrl) => {
               if (!cropProject) return;

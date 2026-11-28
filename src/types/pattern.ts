@@ -27,6 +27,7 @@ export interface CursorState {
   rowDirection: RowDirection;
   color: CursorColor;
   imageCrop?: ImageCropRect | null;
+  pageCrops?: Record<string, ImageCropRect> | null;
 }
 
 export interface ExtraCounterItem {
@@ -141,6 +142,7 @@ export const DEFAULT_CURSOR_STATE: CursorState = {
   rowDirection: 'bottom-up',
   color: 'amber',
   imageCrop: null,
+  pageCrops: null,
 };
 
 export const DEFAULT_COUNTER_STATE: CounterState = {

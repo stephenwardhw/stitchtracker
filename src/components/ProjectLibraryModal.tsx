@@ -545,7 +545,7 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
                           <span>{isPinned ? 'In Toolbar' : 'Add to Toolbar'}</span>
                         </button>
 
-                        {p.sourceType === 'image' && (
+                        {(p.sourceType === 'image' || p.sourceType === 'pdf') && (
                           <button
                             type="button"
                             onClick={async () => {
@@ -561,7 +561,15 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
                             className="min-h-[32px] px-2 inline-flex items-center gap-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
                           >
                             <Crop className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>{p.cursor.imageCrop ? 'Edit Crop' : 'Crop Borders'}</span>
+                            <span>
+                              {p.sourceType === 'pdf'
+                                ? p.cursor.pageCrops && Object.keys(p.cursor.pageCrops).length > 0
+                                  ? 'Edit Page Crops'
+                                  : 'Crop Pages'
+                                : p.cursor.imageCrop
+                                ? 'Edit Crop'
+                                : 'Crop Borders'}
+                            </span>
                           </button>
                         )}
 
@@ -631,7 +639,7 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
                               </button>
                             )}
 
-                            {p.sourceType === 'image' && (
+                            {(p.sourceType === 'image' || p.sourceType === 'pdf') && (
                               <button
                                 type="button"
                                 onClick={async () => {
@@ -649,7 +657,7 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
                                 className="min-h-[32px] px-2 inline-flex items-center gap-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
                               >
                                 <Crop className="w-3.5 h-3.5" aria-hidden="true" />
-                                <span>Thumb from Image</span>
+                                <span>{p.sourceType === 'pdf' ? 'Thumb from Page' : 'Thumb from Image'}</span>
                               </button>
                             )}
 

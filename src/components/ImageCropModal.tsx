@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  ChevronLeft,
+  ChevronRight,
   Crop,
   Image as ImageIcon,
   Maximize2,
@@ -10,7 +12,8 @@ import {
   Square,
   X,
 } from 'lucide-react';
-import type { ImageCropRect } from '../types/pattern';
+import type { ImageCropRect, PatternSourceType } from '../types/pattern';
+import { renderPdfPageToPngBuffer } from '../utils/pdfRender';
 import { cropImageBufferToBlobUrl, cropImageBufferToThumbnailDataUrl } from '../utils/thumbnail';
 
 export type ImageCropMode = 'display' | 'thumbnail';
@@ -19,13 +22,21 @@ type DisplayTool = 'crop' | 'straighten';
 interface ImageCropModalProps {
   isOpen: boolean;
   patternName: string;
+  sourceType: PatternSourceType;
   fileData: ArrayBuffer;
   mimeType: string;
+  pageCount?: number;
+  initialPage?: number;
   initialMode: ImageCropMode;
   initialDisplayCrop: ImageCropRect | null | undefined;
+  initialPageCrops?: Record<string, ImageCropRect> | null;
   canSaveThumbnail: boolean;
   onClose: () => void;
   onApplyDisplayCrop: (crop: ImageCropRect | null) => Promise<void> | void;
+  onApplyPdfPageCrops?: (
+    pageCrops: Record<string, ImageCropRect> | null,
+    viewedPage: number
+  ) => Promise<void> | void;
   onSaveThumbnail: (thumbnailDataUrl: string) => Promise<void>;
 }
 
@@ -99,17 +110,28 @@ function computeCenteredSquareRect(natW: number, natH: number, ratio = 0.65): Im
 export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   isOpen,
   patternName,
+  sourceType,
   fileData,
   mimeType,
+  pageCount = 1,
+  initialPage = 1,
   initialMode,
   initialDisplayCrop,
+  initialPageCrops,
   canSaveThumbnail,
   onClose,
   onApplyDisplayCrop,
+  onApplyPdfPageCrops,
   onSaveThumbnail,
 }) => {
   const [mode, setMode] = useState<ImageCropMode>(initialMode);
   const [displayTool, setDisplayTool] = useState<DisplayTool>('crop');
+  const [selectedPage, setSelectedPage] = useState<number>(Math.max(1, initialPage || 1));
+  const [detectedPageCount, setDetectedPageCount] = useState<number>(Math.max(1, pageCount || 1));
+  const [draftPageCrops, setDraftPageCrops] = useState<Record<string, ImageCropRect>>({});
+  const [activeBuffer, setActiveBuffer] = useState<ArrayBuffer | null>(null);
+  const [activeMime, setActiveMime] = useState<string>('image/png');
+  const [isRenderingPage, setIsRenderingPage] = useState(false);
   const [sourceUrl, setSourceUrl] = useState<string | null>(null);
   const [natSize, setNatSize] = useState<{ width: number; height: number } | null>(null);
   const [displayRect, setDisplayRect] = useState<ImageCropRect>(FULL_RECT);
@@ -130,28 +152,116 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   const dragSessionRef = useRef<DragSession | null>(null);
   const horizonOriginRef = useRef<{ xPct: number; yPct: number } | null>(null);
   const thumbInitializedRef = useRef(false);
+  const pdfPageCacheRef = useRef<Map<number, { buffer: ArrayBuffer; pageCount: number }>>(new Map());
 
   const rotationDeg = displayRect.rotationDeg ?? 0;
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      pdfPageCacheRef.current.clear();
+      return;
+    }
+    pdfPageCacheRef.current.clear();
+    const startPage = sourceType === 'pdf' ? Math.max(1, Math.min(Math.max(1, pageCount || 1), initialPage || 1)) : 1;
+    const initialMap: Record<string, ImageCropRect> = {};
+    if (sourceType === 'pdf' && initialPageCrops) {
+      for (const [k, v] of Object.entries(initialPageCrops)) {
+        if (v && !isEssentiallyFullRect(v)) {
+          initialMap[k] = { ...v, rotationDeg: v.rotationDeg ?? 0 };
+        }
+      }
+    }
+
     setMode(canSaveThumbnail ? initialMode : 'display');
     setDisplayTool('crop');
-    setDisplayRect(
-      initialDisplayCrop
-        ? { ...initialDisplayCrop, rotationDeg: initialDisplayCrop.rotationDeg ?? 0 }
-        : { ...FULL_RECT }
-    );
+    setSelectedPage(startPage);
+    setDetectedPageCount(Math.max(1, pageCount || 1));
+    setDraftPageCrops(initialMap);
+
+    if (sourceType === 'pdf') {
+      const pageCrop = initialMap[String(startPage)];
+      setDisplayRect(pageCrop ? { ...pageCrop } : { ...FULL_RECT });
+    } else {
+      setDisplayRect(
+        initialDisplayCrop
+          ? { ...initialDisplayCrop, rotationDeg: initialDisplayCrop.rotationDeg ?? 0 }
+          : { ...FULL_RECT }
+      );
+    }
+
     setHorizonDraft(null);
     setAlsoUpdateThumbnail(false);
     setError(null);
     setNatSize(null);
     thumbInitializedRef.current = false;
-  }, [isOpen, initialMode, initialDisplayCrop, canSaveThumbnail]);
+  }, [
+    isOpen,
+    sourceType,
+    initialMode,
+    initialDisplayCrop,
+    initialPageCrops,
+    initialPage,
+    pageCount,
+    canSaveThumbnail,
+  ]);
 
+  // Resolve the active PNG/image buffer for either the uploaded image or the selected PDF page
   useEffect(() => {
     if (!isOpen || fileData.byteLength === 0) {
-      setSourceUrl(null);
+      setActiveBuffer(null);
+      return;
+    }
+
+    if (sourceType === 'image') {
+      setActiveBuffer(fileData);
+      setActiveMime(mimeType || 'image/png');
+      setIsRenderingPage(false);
+      return;
+    }
+
+    const cached = pdfPageCacheRef.current.get(selectedPage);
+    if (cached) {
+      setActiveBuffer(cached.buffer);
+      setActiveMime('image/png');
+      setDetectedPageCount(cached.pageCount);
+      setIsRenderingPage(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsRenderingPage(true);
+    setError(null);
+
+    renderPdfPageToPngBuffer(fileData, selectedPage, 1600, 2800)
+      .then((res) => {
+        if (cancelled) return;
+        pdfPageCacheRef.current.set(selectedPage, { buffer: res.buffer, pageCount: res.pageCount });
+        setDetectedPageCount(res.pageCount);
+        setActiveBuffer(res.buffer);
+        setActiveMime(res.mimeType);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : `Unable to render PDF page ${selectedPage}.`);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setIsRenderingPage(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, sourceType, fileData, mimeType, selectedPage]);
+
+  useEffect(() => {
+    if (!isOpen || !activeBuffer || activeBuffer.byteLength === 0) {
+      setSourceUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
       return;
     }
 
@@ -160,7 +270,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     let currentUrl: string | null = null;
 
     if (Math.abs(activeRot) < 0.05) {
-      const blob = new Blob([fileData], { type: mimeType || 'image/png' });
+      const blob = new Blob([activeBuffer], { type: activeMime || 'image/png' });
       currentUrl = URL.createObjectURL(blob);
       setSourceUrl((prev) => {
         if (prev) URL.revokeObjectURL(prev);
@@ -169,8 +279,8 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     } else {
       const timer = window.setTimeout(() => {
         cropImageBufferToBlobUrl(
-          fileData,
-          mimeType,
+          activeBuffer,
+          activeMime,
           {
             xPercent: 0,
             yPercent: 0,
@@ -203,7 +313,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, fileData, mimeType, mode, rotationDeg]);
+  }, [isOpen, activeBuffer, activeMime, mode, rotationDeg]);
 
   useEffect(() => {
     return () => {
@@ -602,18 +712,50 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     }
   };
 
+  const buildMergedPageCrops = (): Record<string, ImageCropRect> => {
+    const merged: Record<string, ImageCropRect> = { ...draftPageCrops };
+    if (isEssentiallyFullRect(displayRect)) {
+      delete merged[String(selectedPage)];
+    } else {
+      merged[String(selectedPage)] = { ...displayRect };
+    }
+    return merged;
+  };
+
+  const handleSelectPdfPage = (nextPage: number) => {
+    if (sourceType !== 'pdf' || isSaving) return;
+    const clamped = Math.max(1, Math.min(detectedPageCount, nextPage));
+    if (clamped === selectedPage) return;
+
+    const merged = buildMergedPageCrops();
+    setDraftPageCrops(merged);
+    const nextRect = merged[String(clamped)];
+    setDisplayRect(
+      nextRect ? { ...nextRect, rotationDeg: nextRect.rotationDeg ?? 0 } : { ...FULL_RECT }
+    );
+    setHorizonDraft(null);
+    setNatSize(null);
+    thumbInitializedRef.current = false;
+    setSelectedPage(clamped);
+  };
+
   const handleConfirm = async () => {
-    if (isSaving) return;
+    if (isSaving || !activeBuffer) return;
     setIsSaving(true);
     setError(null);
     try {
       if (mode === 'display') {
         const nextCrop = isEssentiallyFullRect(displayRect) ? null : displayRect;
-        await onApplyDisplayCrop(nextCrop);
+        if (sourceType === 'pdf' && onApplyPdfPageCrops) {
+          const merged = buildMergedPageCrops();
+          await onApplyPdfPageCrops(Object.keys(merged).length > 0 ? merged : null, selectedPage);
+        } else {
+          await onApplyDisplayCrop(nextCrop);
+        }
         if (canSaveThumbnail && alsoUpdateThumbnail) {
           const thumbDataUrl = await cropImageBufferToThumbnailDataUrl(
-            fileData,
-            mimeType,
+            activeBuffer,
+            activeMime,
             nextCrop || FULL_RECT,
             160
           );
@@ -621,8 +763,8 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
         }
       } else {
         const thumbDataUrl = await cropImageBufferToThumbnailDataUrl(
-          fileData,
-          mimeType,
+          activeBuffer,
+          activeMime,
           thumbRect,
           160
         );
@@ -639,9 +781,21 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   const handleReset = () => {
     if (mode === 'display') {
       setDisplayRect({ ...FULL_RECT });
+      if (sourceType === 'pdf') {
+        setDraftPageCrops((prev) => {
+          const copy = { ...prev };
+          delete copy[String(selectedPage)];
+          return copy;
+        });
+      }
     } else if (natSize) {
       setThumbRect(computeCenteredSquareRect(natSize.width, natSize.height, 0.6));
     }
+  };
+
+  const handleResetAllPdfPages = () => {
+    setDraftPageCrops({});
+    setDisplayRect({ ...FULL_RECT });
   };
 
   const handleSwitchMode = (nextMode: ImageCropMode) => {
@@ -652,6 +806,17 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
       setThumbRect(computeCenteredSquareRect(natSize.width, natSize.height, 0.6));
     }
   };
+
+  const editedPdfPageCount = useMemo(() => {
+    if (sourceType !== 'pdf') return 0;
+    const keys = new Set(Object.keys(draftPageCrops));
+    if (isEssentiallyFullRect(displayRect)) {
+      keys.delete(String(selectedPage));
+    } else {
+      keys.add(String(selectedPage));
+    }
+    return keys.size;
+  }, [sourceType, draftPageCrops, displayRect, selectedPage]);
 
   return (
     <div
@@ -676,10 +841,17 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                 id="image-crop-modal-title"
                 className="text-base font-semibold text-slate-900 dark:text-white truncate"
               >
-                {mode === 'display' ? 'Crop Pattern Image Borders' : 'Select Pattern Thumbnail'}
+                {mode === 'display'
+                  ? sourceType === 'pdf'
+                    ? `Crop & Straighten PDF Page ${selectedPage}`
+                    : 'Crop Pattern Image Borders'
+                  : sourceType === 'pdf'
+                  ? `Select Thumbnail from PDF Page ${selectedPage}`
+                  : 'Select Pattern Thumbnail'}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                 {patternName}
+                {sourceType === 'pdf' ? ` · Page ${selectedPage} of ${detectedPageCount}` : ''}
                 {pixelSummary
                   ? ` · Selection: ${pixelSummary.wPx} × ${pixelSummary.hPx} px (of ${pixelSummary.natW} × ${pixelSummary.natH} px)`
                   : ''}
@@ -698,7 +870,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
           </button>
         </div>
 
-        {/* Mode Switcher & Instructions */}
+        {/* Mode Switcher, PDF Page Selector & Instructions */}
         <div className="px-5 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/75 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
           <div className="flex flex-wrap items-center gap-2">
             <div className="inline-flex rounded-lg bg-slate-200/75 dark:bg-slate-800 p-0.5 text-xs">
@@ -712,7 +884,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                 }`}
               >
                 <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Crop Pattern Display</span>
+                <span>{sourceType === 'pdf' ? 'Crop & Level Page' : 'Crop Pattern Display'}</span>
               </button>
 
               {canSaveThumbnail && (
@@ -726,10 +898,36 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                   }`}
                 >
                   <Square className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Thumbnail from Image</span>
+                  <span>{sourceType === 'pdf' ? 'Thumbnail from Page' : 'Thumbnail from Image'}</span>
                 </button>
               )}
             </div>
+
+            {sourceType === 'pdf' && (
+              <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-0.5 text-xs">
+                <button
+                  type="button"
+                  disabled={selectedPage <= 1 || isRenderingPage}
+                  onClick={() => handleSelectPdfPage(selectedPage - 1)}
+                  aria-label="Previous PDF page"
+                  className="w-7 h-7 flex items-center justify-center rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <span className="px-2 font-mono-tabular font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                  Page {selectedPage} / {detectedPageCount}
+                </span>
+                <button
+                  type="button"
+                  disabled={selectedPage >= detectedPageCount || isRenderingPage}
+                  onClick={() => handleSelectPdfPage(selectedPage + 1)}
+                  aria-label="Next PDF page"
+                  className="w-7 h-7 flex items-center justify-center rounded-md text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            )}
 
             {mode === 'display' && (
               <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-0.5 text-xs">
@@ -773,14 +971,20 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
             className="inline-flex items-center gap-1.5 min-h-[32px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>{mode === 'display' ? 'Reset Full Image' : 'Center Square'}</span>
+            <span>
+              {mode === 'display'
+                ? sourceType === 'pdf'
+                  ? 'Reset Page'
+                  : 'Reset Full Image'
+                : 'Center Square'}
+            </span>
           </button>
         </div>
 
         {/* Interactive Image Selection Stage */}
         <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden bg-slate-100 dark:bg-slate-950">
           <div className="flex-1 min-w-0 min-h-[260px] p-4 sm:p-6 flex items-center justify-center overflow-auto">
-            {sourceUrl ? (
+            {sourceUrl && !isRenderingPage ? (
               <div
                 ref={stageWrapRef}
                 onPointerDown={(e) => startDrag('draw', e)}
@@ -936,7 +1140,11 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                 )}
               </div>
             ) : (
-              <p className="text-xs text-slate-500 dark:text-slate-400">Loading image...</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {sourceType === 'pdf'
+                  ? `Rendering PDF page ${selectedPage}...`
+                  : 'Loading image...'}
+              </p>
             )}
           </div>
 
@@ -951,9 +1159,30 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                   <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
                     {displayTool === 'straighten'
                       ? 'Click and drag across any row or border line that should be horizontal. Release to level the chart.'
+                      : sourceType === 'pdf'
+                      ? 'Drag the frame to trim borders on this page, switch pages above, or use Straighten Line to level scanned pages.'
                       : 'Drag the white frame edges to hide margins, or switch to Straighten Line to level tilted photos.'}
                   </p>
                 </div>
+
+                {sourceType === 'pdf' && (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 flex items-center justify-between gap-2 text-[11px]">
+                    <span className="font-mono-tabular text-slate-600 dark:text-slate-300">
+                      {editedPdfPageCount === 0
+                        ? 'No PDF pages cropped yet'
+                        : `${editedPdfPageCount} ${editedPdfPageCount === 1 ? 'page' : 'pages'} adjusted`}
+                    </span>
+                    {editedPdfPageCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleResetAllPdfPages}
+                        className="font-semibold text-red-600 dark:text-red-400 hover:underline cursor-pointer shrink-0"
+                      >
+                        Reset All
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 {/* Straighten Angle Controls */}
                 <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-2">
@@ -1071,7 +1300,9 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                     <span>Live Thumbnail Preview</span>
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                    Move or resize the square selection over any motif or section of the image to use as its thumbnail icon.
+                    {sourceType === 'pdf'
+                      ? 'Switch between PDF pages above, then move or resize the square selection over any motif or chart to use as its thumbnail icon.'
+                      : 'Move or resize the square selection over any motif or section of the image to use as its thumbnail icon.'}
                   </p>
                 </div>
 
@@ -1118,7 +1349,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
 
             <button
               type="button"
-              disabled={isSaving || !natSize}
+              disabled={isSaving || !natSize || isRenderingPage || !activeBuffer}
               onClick={handleConfirm}
               className="min-h-[40px] px-4 inline-flex items-center gap-1.5 rounded-xl bg-[#0F5C6E] hover:bg-[#0D4B59] text-white text-xs font-semibold cursor-pointer disabled:opacity-40 whitespace-nowrap"
             >
@@ -1127,7 +1358,11 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                 {isSaving
                   ? 'Saving...'
                   : mode === 'display'
-                  ? isEssentiallyFullRect(displayRect)
+                  ? sourceType === 'pdf'
+                    ? editedPdfPageCount === 0
+                      ? 'Use Full Pages'
+                      : 'Apply PDF Crop'
+                    : isEssentiallyFullRect(displayRect)
                     ? 'Use Full Image'
                     : 'Apply Crop'
                   : 'Save Thumbnail'}

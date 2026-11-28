@@ -1,6 +1,7 @@
 import { PDFDocument, PDFPage, StandardFonts, rgb, PDFFont, degrees } from 'pdf-lib';
 import { PatternNote, PatternProject } from '../types/pattern';
-import { cropImageBufferToPngBytes } from './thumbnail';
+import { cropImageBufferToPngBytes, isCropActive } from './thumbnail';
+import { renderPdfPageToPngBuffer } from './pdfRender';
 
 const MARGIN_WIDTH = 232;
 const MARGIN_PAD_X = 16;
@@ -336,11 +337,51 @@ export async function exportAnnotatedPdf(
     const totalOrigPages = srcPages.length;
     const ctx: MarginRenderContext = { pdfDoc, fontRegular, fontBold, project };
 
-    // Copy original pages first, or embed rotated pages upright
+    // Copy original pages first, embed rotated pages upright, or rasterize cropped/straightened pages
     for (let i = 0; i < totalOrigPages; i++) {
       const srcPage = srcPages[i];
+      const pageNumber = i + 1;
+      const pageNotes = project.notes.filter((n) => n.pageNumber === pageNumber);
+      const pageCrop = project.cursor.pageCrops?.[String(pageNumber)];
+
+      if (isCropActive(pageCrop) && pageCrop) {
+        const rendered = await renderPdfPageToPngBuffer(project.fileData, pageNumber, 1800, 3200);
+        const { bytes, width: imgW, height: imgH } = await cropImageBufferToPngBytes(
+          rendered.buffer,
+          rendered.mimeType,
+          pageCrop
+        );
+        const embeddedImg = await pdfDoc.embedPng(bytes);
+
+        const srcMb = srcPage.getMediaBox();
+        const srcCb = srcPage.getCropBox();
+        const rawW = srcCb ? srcCb.width : srcMb.width;
+        const rawH = srcCb ? srcCb.height : srcMb.height;
+        const rotation = ((srcPage.getRotation().angle % 360) + 360) % 360;
+        const baseVisualW = rotation === 90 || rotation === 270 ? rawH : rawW;
+        const contentWidth = Math.max(400, baseVisualW);
+        const contentHeight = Math.max(200, contentWidth * (imgH / Math.max(1, imgW)));
+
+        const outPage = pdfDoc.addPage([contentWidth + MARGIN_WIDTH, contentHeight]);
+        outPage.drawRectangle({
+          x: 0,
+          y: 0,
+          width: contentWidth,
+          height: contentHeight,
+          color: rgb(1, 1, 1),
+        });
+        outPage.drawImage(embeddedImg, {
+          x: 0,
+          y: 0,
+          width: contentWidth,
+          height: contentHeight,
+        });
+
+        drawMarginForPage(outPage, 0, 0, contentWidth, contentHeight, pageNumber, totalOrigPages, pageNotes, ctx);
+        continue;
+      }
+
       const rotation = ((srcPage.getRotation().angle % 360) + 360) % 360;
-      const pageNotes = project.notes.filter((n) => n.pageNumber === i + 1);
 
       if (rotation === 0) {
         const [copied] = await pdfDoc.copyPages(srcDoc, [i]);
@@ -355,7 +396,7 @@ export async function exportAnnotatedPdf(
         copied.setMediaBox(activeX, activeY, activeW + MARGIN_WIDTH, activeH);
         copied.setCropBox(activeX, activeY, activeW + MARGIN_WIDTH, activeH);
 
-        drawMarginForPage(copied, activeX, activeY, activeW, activeH, i + 1, totalOrigPages, pageNotes, ctx);
+        drawMarginForPage(copied, activeX, activeY, activeW, activeH, pageNumber, totalOrigPages, pageNotes, ctx);
       } else {
         // Embed rotated page onto upright page so margin stays cleanly on the right
         const embedded = await pdfDoc.embedPage(srcPage);
@@ -374,7 +415,7 @@ export async function exportAnnotatedPdf(
           outPage.drawPage(embedded, { x: 0, y: 0 });
         }
 
-        drawMarginForPage(outPage, 0, 0, visualW, visualH, i + 1, totalOrigPages, pageNotes, ctx);
+        drawMarginForPage(outPage, 0, 0, visualW, visualH, pageNumber, totalOrigPages, pageNotes, ctx);
       }
     }
   } else {

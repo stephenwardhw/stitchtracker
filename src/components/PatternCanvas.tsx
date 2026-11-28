@@ -28,7 +28,7 @@ import {
   PatternNote,
   PatternSourceType,
 } from '../types/pattern';
-import { cropImageBufferToBlobUrl } from '../utils/thumbnail';
+import { cropCanvasToCanvas, cropImageBufferToBlobUrl, isCropActive } from '../utils/thumbnail';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -177,21 +177,20 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
     return () => ro.disconnect();
   }, []);
 
-  // Load Image URL when sourceType === 'image', applying non-destructive border crop & straighten if set
-  const cropX = cursor.imageCrop?.xPercent ?? 0;
-  const cropY = cursor.imageCrop?.yPercent ?? 0;
-  const cropW = cursor.imageCrop?.widthPercent ?? 100;
-  const cropH = cursor.imageCrop?.heightPercent ?? 100;
-  const cropRotDeg = cursor.imageCrop?.rotationDeg ?? 0;
-  const hasActiveCrop =
-    Boolean(cursor.imageCrop) &&
-    !(
-      Math.abs(cropRotDeg) < 0.05 &&
-      cropX <= 0.15 &&
-      cropY <= 0.15 &&
-      cropW >= 99.7 &&
-      cropH >= 99.7
-    );
+  // Active crop/rotation for either uploaded image OR current PDF page
+  const activeDisplayCrop = useMemo(() => {
+    if (sourceType === 'pdf') {
+      return cursor.pageCrops?.[String(currentPage)] ?? null;
+    }
+    return cursor.imageCrop ?? null;
+  }, [sourceType, cursor.pageCrops, cursor.imageCrop, currentPage]);
+
+  const cropX = activeDisplayCrop?.xPercent ?? 0;
+  const cropY = activeDisplayCrop?.yPercent ?? 0;
+  const cropW = activeDisplayCrop?.widthPercent ?? 100;
+  const cropH = activeDisplayCrop?.heightPercent ?? 100;
+  const cropRotDeg = activeDisplayCrop?.rotationDeg ?? 0;
+  const hasActiveCrop = isCropActive(activeDisplayCrop);
 
   useEffect(() => {
     if (sourceType !== 'image') {
@@ -276,11 +275,13 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
     };
   }, [projectId, sourceType, fileData, onPageCountDetected]);
 
-  // Render active PDF page at sharp HiDPI resolution
+  // Render active PDF page at sharp HiDPI resolution (applying per-page crop & straighten if configured)
   const renderPdfPage = useCallback(async () => {
     if (sourceType !== 'pdf' || !pdfDocRef.current || !canvasRef.current) return;
     const doc = pdfDocRef.current;
     const clampedPage = Math.max(1, Math.min(doc.numPages, currentPage));
+    const pageCrop = cursor.pageCrops?.[String(clampedPage)] ?? null;
+    const pageCropped = isCropActive(pageCrop) && pageCrop !== null;
 
     try {
       if (renderTaskRef.current) {
@@ -289,32 +290,63 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
       }
       const page = await doc.getPage(clampedPage);
       const baseViewport = page.getViewport({ scale: 1 });
-      setPdfAspectRatio(baseViewport.width / baseViewport.height);
-
       const displayWidth = Math.min(1100, containerWidth) * zoom;
       const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-      const scale = (displayWidth / baseViewport.width) * dpr;
-      const viewport = page.getViewport({ scale });
 
       const canvas = canvasRef.current;
       if (!canvas) return;
-      canvas.width = Math.floor(viewport.width);
-      canvas.height = Math.floor(viewport.height);
-      canvas.style.width = `${Math.floor(displayWidth)}px`;
-      canvas.style.height = `${Math.floor(displayWidth / (baseViewport.width / baseViewport.height))}px`;
 
-      const ctx = canvas.getContext('2d');
-      if (!ctx) return;
+      if (!pageCropped) {
+        setPdfAspectRatio(baseViewport.width / baseViewport.height);
+        const scale = (displayWidth / baseViewport.width) * dpr;
+        const viewport = page.getViewport({ scale });
 
-      const task = page.render({ canvasContext: ctx, viewport, canvas });
-      renderTaskRef.current = task;
-      await task.promise;
+        canvas.width = Math.floor(viewport.width);
+        canvas.height = Math.floor(viewport.height);
+        canvas.style.width = `${Math.floor(displayWidth)}px`;
+        canvas.style.height = `${Math.floor(displayWidth / (baseViewport.width / baseViewport.height))}px`;
+
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+
+        const task = page.render({ canvasContext: ctx, viewport, canvas });
+        renderTaskRef.current = task;
+        await task.promise;
+      } else {
+        // Render offscreen with extra resolution so cropped PDF regions remain crisp
+        const minFrac = Math.max(0.18, Math.min(pageCrop.widthPercent, pageCrop.heightPercent) / 100);
+        const cropBoost = Math.min(2.5, 1 / minFrac);
+        const desiredScale = (displayWidth / baseViewport.width) * dpr * cropBoost;
+        const maxScale = 3200 / Math.max(1, baseViewport.width, baseViewport.height);
+        const scale = Math.max(0.5, Math.min(desiredScale, maxScale));
+        const viewport = page.getViewport({ scale });
+
+        const tempCanvas = document.createElement('canvas');
+        tempCanvas.width = Math.max(1, Math.floor(viewport.width));
+        tempCanvas.height = Math.max(1, Math.floor(viewport.height));
+        const tempCtx = tempCanvas.getContext('2d');
+        if (!tempCtx) return;
+
+        tempCtx.fillStyle = '#FFFFFF';
+        tempCtx.fillRect(0, 0, tempCanvas.width, tempCanvas.height);
+
+        const task = page.render({ canvasContext: tempCtx, viewport, canvas: tempCanvas });
+        renderTaskRef.current = task;
+        await task.promise;
+        if (!canvasRef.current) return;
+
+        const { width: outW, height: outH } = cropCanvasToCanvas(tempCanvas, pageCrop, canvasRef.current, 3200);
+        const aspect = outW / Math.max(1, outH);
+        setPdfAspectRatio(aspect);
+        canvasRef.current.style.width = `${Math.floor(displayWidth)}px`;
+        canvasRef.current.style.height = `${Math.floor(displayWidth / aspect)}px`;
+      }
     } catch (err: unknown) {
       if (err && typeof err === 'object' && 'name' in err && (err as { name: string }).name === 'RenderingCancelledException') {
         return;
       }
     }
-  }, [sourceType, currentPage, containerWidth, zoom, isLoadingDoc]);
+  }, [sourceType, currentPage, containerWidth, zoom, isLoadingDoc, cursor.pageCrops]);
 
   useEffect(() => {
     if (sourceType === 'pdf' && !isLoadingDoc) {
@@ -627,16 +659,20 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
             <span>{cursor.locked ? 'Locked' : 'Lock'}</span>
           </button>
 
-          {sourceType === 'image' && onOpenCropModal && (
+          {onOpenCropModal && (
             <>
               <button
                 type="button"
                 onClick={() => onOpenCropModal('display')}
                 aria-pressed={hasActiveCrop}
                 title={
-                  hasActiveCrop
+                  sourceType === 'pdf'
+                    ? hasActiveCrop
+                      ? `Adjust or reset crop & angle for PDF page ${currentPage}`
+                      : `Crop borders or straighten PDF page ${currentPage}`
+                    : hasActiveCrop
                     ? 'Adjust or reset cropped image borders'
-                    : 'Crop out image borders or select a portion of the image'
+                    : 'Crop out image borders or straighten image'
                 }
                 className={`inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
                   hasActiveCrop
@@ -652,7 +688,11 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
                 <button
                   type="button"
                   onClick={() => onOpenCropModal('thumbnail')}
-                  title="Select a square portion of this image as the pattern thumbnail"
+                  title={
+                    sourceType === 'pdf'
+                      ? 'Select a square thumbnail from any page of this PDF'
+                      : 'Select a square portion of this image as the pattern thumbnail'
+                  }
                   className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                 >
                   <ImagePlus className="w-3.5 h-3.5" aria-hidden="true" />

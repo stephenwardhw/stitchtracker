@@ -21,13 +21,37 @@ async function decodeImageFromUrl(url: string, errorMessage: string): Promise<HT
   });
 }
 
+export function isCropActive(crop?: ImageCropRect | null): boolean {
+  if (!crop) return false;
+  const rot = crop.rotationDeg ?? 0;
+  return !(
+    Math.abs(rot) < 0.05 &&
+    crop.xPercent <= 0.15 &&
+    crop.yPercent <= 0.15 &&
+    crop.widthPercent >= 99.7 &&
+    crop.heightPercent >= 99.7
+  );
+}
+
+function getSourceDimensions(source: HTMLImageElement | HTMLCanvasElement): { width: number; height: number } {
+  if (source instanceof HTMLImageElement) {
+    return {
+      width: Math.max(1, source.naturalWidth || source.width || 1000),
+      height: Math.max(1, source.naturalHeight || source.height || 1000),
+    };
+  }
+  return {
+    width: Math.max(1, source.width || 1000),
+    height: Math.max(1, source.height || 1000),
+  };
+}
+
 function renderRotatedSource(
-  img: HTMLImageElement,
+  img: HTMLImageElement | HTMLCanvasElement,
   rotationDeg: number,
   maxDim = 4096
 ): { source: CanvasImageSource; width: number; height: number } {
-  const natW = Math.max(1, img.naturalWidth || img.width || 1000);
-  const natH = Math.max(1, img.naturalHeight || img.height || 1000);
+  const { width: natW, height: natH } = getSourceDimensions(img);
   const clampedRot = Math.max(-45, Math.min(45, Number.isFinite(rotationDeg) ? rotationDeg : 0));
   if (Math.abs(clampedRot) < 0.05) {
     return { source: img, width: natW, height: natH };
@@ -63,6 +87,29 @@ function renderRotatedSource(
   );
 
   return { source: canvas, width: rotW, height: rotH };
+}
+
+export function cropCanvasToCanvas(
+  sourceCanvas: HTMLCanvasElement,
+  crop: ImageCropRect,
+  targetCanvas: HTMLCanvasElement,
+  maxDim = 4096
+): { width: number; height: number } {
+  const rotated = renderRotatedSource(sourceCanvas, crop.rotationDeg ?? 0, maxDim);
+  const { sx, sy, sw, sh } = resolveCropPixels(rotated.width, rotated.height, crop);
+  const limitScale = Math.min(1, maxDim / Math.max(sw, sh));
+  const outW = Math.max(1, Math.round(sw * limitScale));
+  const outH = Math.max(1, Math.round(sh * limitScale));
+
+  targetCanvas.width = outW;
+  targetCanvas.height = outH;
+  const ctx = targetCanvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, outW, outH);
+    ctx.drawImage(rotated.source, sx, sy, sw, sh, 0, 0, outW, outH);
+  }
+  return { width: outW, height: outH };
 }
 
 function resolveCropPixels(

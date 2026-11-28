@@ -73,6 +73,7 @@ const DEFAULT_CURSOR: CursorState = {
   rowDirection: 'bottom-up',
   color: 'amber',
   imageCrop: null,
+  pageCrops: null,
 };
 
 const DEFAULT_COUNTERS: CounterState = {
@@ -253,6 +254,27 @@ function sanitizeImageCrop(
     : { xPercent, yPercent, widthPercent, heightPercent };
 }
 
+function sanitizePageCrops(
+  raw: unknown,
+  fallback: Record<string, ImageCropRect> | null | undefined
+): Record<string, ImageCropRect> | null {
+  if (raw === null) return null;
+  if (raw === undefined) return fallback ?? null;
+  if (typeof raw !== 'object' || Array.isArray(raw)) return fallback ?? null;
+  const out: Record<string, ImageCropRect> = {};
+  const entries = Object.entries(raw as Record<string, unknown>).slice(0, 2000);
+  for (const [key, val] of entries) {
+    if (!/^[1-9]\d{0,3}$/.test(key)) continue;
+    const pageNum = parseInt(key, 10);
+    if (pageNum < 1 || pageNum > 2000) continue;
+    const cleaned = sanitizeImageCrop(val, null);
+    if (cleaned) {
+      out[String(pageNum)] = cleaned;
+    }
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
 function sanitizeCursor(raw: unknown, fallback: CursorState): CursorState {
   const src = raw && typeof raw === 'object' ? (raw as Partial<CursorState>) : {};
   const validColors: CursorColor[] = ['amber', 'sky', 'teal', 'rose'];
@@ -281,6 +303,7 @@ function sanitizeCursor(raw: unknown, fallback: CursorState): CursorState {
       : fallback.rowDirection,
     color: validColors.includes(src.color as CursorColor) ? (src.color as CursorColor) : fallback.color,
     imageCrop: sanitizeImageCrop(src.imageCrop, fallback.imageCrop),
+    pageCrops: sanitizePageCrops(src.pageCrops, fallback.pageCrops),
   };
 }
 

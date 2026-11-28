@@ -44,9 +44,9 @@ const TUTORIAL_STEPS: TutorialStep[] = [
           'Click Create Grid to build a custom stitch grid, upload knitting images or pick symbols, paint cells by clicking or dragging, and choose Private or Public visibility. Any custom grid pattern you own can be reopened and modified later with Edit Grid in the Pattern Library or canvas toolbar.',
       },
       {
-        heading: 'Crop Image Borders, Straighten & Pick Thumbnails',
+        heading: 'Crop, Straighten & Pick Thumbnails (Images & PDFs)',
         detail:
-          'On uploaded image patterns, click Crop in the canvas toolbar (or Crop Borders in the Pattern Library) to trim margins and borders non-destructively—or switch to Straighten Line and draw a line along a tilted chart edge to level it horizontally. Owners can also click Thumb (or Thumb from Image) to pick a square portion of an uploaded image—or upload a separate photo—as the pattern thumbnail.',
+          'On uploaded images or PDFs, click Crop in the canvas toolbar (or Crop Borders / Crop Pages in the Pattern Library) to trim margins and borders on individual pages—or switch to Straighten Line and draw a line along a tilted chart edge to level it horizontally. Owners can also click Thumb (or Thumb from Page) to pick a square portion of any image or PDF page as the pattern thumbnail.',
       },
       {
         heading: 'Responsive Top Bar Menu',
