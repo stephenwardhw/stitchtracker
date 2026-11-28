@@ -1,0 +1,818 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Check,
+  Crop,
+  Image as ImageIcon,
+  Maximize2,
+  RotateCcw,
+  Square,
+  X,
+} from 'lucide-react';
+import type { ImageCropRect } from '../types/pattern';
+import { cropImageBufferToThumbnailDataUrl } from '../utils/thumbnail';
+
+export type ImageCropMode = 'display' | 'thumbnail';
+
+interface ImageCropModalProps {
+  isOpen: boolean;
+  patternName: string;
+  fileData: ArrayBuffer;
+  mimeType: string;
+  initialMode: ImageCropMode;
+  initialDisplayCrop: ImageCropRect | null | undefined;
+  canSaveThumbnail: boolean;
+  onClose: () => void;
+  onApplyDisplayCrop: (crop: ImageCropRect | null) => Promise<void> | void;
+  onSaveThumbnail: (thumbnailDataUrl: string) => Promise<void>;
+}
+
+type DragHandle =
+  | 'move'
+  | 'draw'
+  | 'nw'
+  | 'n'
+  | 'ne'
+  | 'e'
+  | 'se'
+  | 's'
+  | 'sw'
+  | 'w';
+
+interface DragSession {
+  handle: DragHandle;
+  startX: number;
+  startY: number;
+  startRect: ImageCropRect;
+  drawOriginPct: { x: number; y: number };
+}
+
+const FULL_RECT: ImageCropRect = {
+  xPercent: 0,
+  yPercent: 0,
+  widthPercent: 100,
+  heightPercent: 100,
+};
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+function round2(v: number): number {
+  return Number(v.toFixed(2));
+}
+
+function isEssentiallyFullRect(rect: ImageCropRect): boolean {
+  return (
+    rect.xPercent <= 0.15 &&
+    rect.yPercent <= 0.15 &&
+    rect.widthPercent >= 99.7 &&
+    rect.heightPercent >= 99.7
+  );
+}
+
+function computeCenteredSquareRect(natW: number, natH: number, ratio = 0.65): ImageCropRect {
+  const safeW = Math.max(1, natW);
+  const safeH = Math.max(1, natH);
+  const sidePx = Math.max(16, Math.round(Math.min(safeW, safeH) * ratio));
+  const widthPercent = clamp((sidePx / safeW) * 100, 5, 100);
+  const heightPercent = clamp((sidePx / safeH) * 100, 5, 100);
+  return {
+    xPercent: round2((100 - widthPercent) / 2),
+    yPercent: round2((100 - heightPercent) / 2),
+    widthPercent: round2(widthPercent),
+    heightPercent: round2(heightPercent),
+  };
+}
+
+export const ImageCropModal: React.FC<ImageCropModalProps> = ({
+  isOpen,
+  patternName,
+  fileData,
+  mimeType,
+  initialMode,
+  initialDisplayCrop,
+  canSaveThumbnail,
+  onClose,
+  onApplyDisplayCrop,
+  onSaveThumbnail,
+}) => {
+  const [mode, setMode] = useState<ImageCropMode>(initialMode);
+  const [sourceUrl, setSourceUrl] = useState<string | null>(null);
+  const [natSize, setNatSize] = useState<{ width: number; height: number } | null>(null);
+  const [displayRect, setDisplayRect] = useState<ImageCropRect>(FULL_RECT);
+  const [thumbRect, setThumbRect] = useState<ImageCropRect>({
+    xPercent: 20,
+    yPercent: 20,
+    widthPercent: 60,
+    heightPercent: 60,
+  });
+  const [alsoUpdateThumbnail, setAlsoUpdateThumbnail] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const stageWrapRef = useRef<HTMLDivElement>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
+  const previewCanvasRef = useRef<HTMLCanvasElement>(null);
+  const dragSessionRef = useRef<DragSession | null>(null);
+  const thumbInitializedRef = useRef(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setMode(canSaveThumbnail ? initialMode : 'display');
+    setDisplayRect(initialDisplayCrop ? { ...initialDisplayCrop } : { ...FULL_RECT });
+    setAlsoUpdateThumbnail(false);
+    setError(null);
+    setNatSize(null);
+    thumbInitializedRef.current = false;
+  }, [isOpen, initialMode, initialDisplayCrop, canSaveThumbnail]);
+
+  useEffect(() => {
+    if (!isOpen || fileData.byteLength === 0) {
+      setSourceUrl(null);
+      return;
+    }
+    const blob = new Blob([fileData], { type: mimeType || 'image/png' });
+    const url = URL.createObjectURL(blob);
+    setSourceUrl(url);
+    return () => {
+      URL.revokeObjectURL(url);
+    };
+  }, [isOpen, fileData, mimeType]);
+
+  // Draw live square thumbnail preview synchronously when in thumbnail mode
+  const renderLiveThumbPreview = useCallback(() => {
+    const img = imgRef.current;
+    const canvas = previewCanvasRef.current;
+    if (!img || !canvas || !natSize) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const sx = Math.max(0, Math.min(natSize.width - 1, (thumbRect.xPercent / 100) * natSize.width));
+    const sy = Math.max(0, Math.min(natSize.height - 1, (thumbRect.yPercent / 100) * natSize.height));
+    const sw = Math.max(1, Math.min(natSize.width - sx, (thumbRect.widthPercent / 100) * natSize.width));
+    const sh = Math.max(1, Math.min(natSize.height - sy, (thumbRect.heightPercent / 100) * natSize.height));
+
+    const out = canvas.width;
+    const scale = Math.max(out / sw, out / sh);
+    const drawW = sw * scale;
+    const drawH = sh * scale;
+    const dx = (out - drawW) / 2;
+    const dy = (out - drawH) / 2;
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, out, out);
+    ctx.drawImage(img, sx, sy, sw, sh, dx, dy, drawW, drawH);
+  }, [natSize, thumbRect]);
+
+  useEffect(() => {
+    if (isOpen && mode === 'thumbnail') {
+      renderLiveThumbPreview();
+    }
+  }, [isOpen, mode, renderLiveThumbPreview]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isSaving) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, isSaving, onClose]);
+
+  const activeRect = mode === 'thumbnail' ? thumbRect : displayRect;
+  const setActiveRect = mode === 'thumbnail' ? setThumbRect : setDisplayRect;
+
+  const pixelSummary = useMemo(() => {
+    if (!natSize) return null;
+    const wPx = Math.max(1, Math.round((activeRect.widthPercent / 100) * natSize.width));
+    const hPx = Math.max(1, Math.round((activeRect.heightPercent / 100) * natSize.height));
+    return {
+      wPx,
+      hPx,
+      natW: natSize.width,
+      natH: natSize.height,
+    };
+  }, [activeRect.heightPercent, activeRect.widthPercent, natSize]);
+
+  if (!isOpen) return null;
+
+  const handleImageLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
+    const el = e.currentTarget;
+    const width = Math.max(1, el.naturalWidth || el.width || 1000);
+    const height = Math.max(1, el.naturalHeight || el.height || 1000);
+    setNatSize({ width, height });
+    if (!thumbInitializedRef.current) {
+      thumbInitializedRef.current = true;
+      setThumbRect(computeCenteredSquareRect(width, height, 0.6));
+    }
+  };
+
+  const applySquareDrag = (
+    handle: DragHandle,
+    dxPct: number,
+    dyPct: number,
+    start: ImageCropRect,
+    originPct: { x: number; y: number },
+    curPct: { x: number; y: number }
+  ): ImageCropRect => {
+    const natW = natSize?.width ?? 1000;
+    const natH = natSize?.height ?? 1000;
+    const minSidePx = Math.max(16, Math.round(Math.min(natW, natH) * 0.06));
+
+    const startXPx = (start.xPercent / 100) * natW;
+    const startYPx = (start.yPercent / 100) * natH;
+    const startSidePx = Math.min((start.widthPercent / 100) * natW, (start.heightPercent / 100) * natH);
+
+    if (handle === 'move') {
+      const nextX = clamp(start.xPercent + dxPct, 0, 100 - start.widthPercent);
+      const nextY = clamp(start.yPercent + dyPct, 0, 100 - start.heightPercent);
+      return {
+        ...start,
+        xPercent: round2(nextX),
+        yPercent: round2(nextY),
+      };
+    }
+
+    if (handle === 'draw') {
+      const ox = (originPct.x / 100) * natW;
+      const oy = (originPct.y / 100) * natH;
+      const cx = (curPct.x / 100) * natW;
+      const cy = (curPct.y / 100) * natH;
+      const signX = cx >= ox ? 1 : -1;
+      const signY = cy >= oy ? 1 : -1;
+      const maxX = signX > 0 ? natW - ox : ox;
+      const maxY = signY > 0 ? natH - oy : oy;
+      const rawSide = Math.max(Math.abs(cx - ox), Math.abs(cy - oy));
+      const side = clamp(rawSide, minSidePx, Math.min(maxX, maxY));
+      const xPx = signX > 0 ? ox : ox - side;
+      const yPx = signY > 0 ? oy : oy - side;
+      return {
+        xPercent: round2((clamp(xPx, 0, natW - side) / natW) * 100),
+        yPercent: round2((clamp(yPx, 0, natH - side) / natH) * 100),
+        widthPercent: round2((side / natW) * 100),
+        heightPercent: round2((side / natH) * 100),
+      };
+    }
+
+    const dxPx = (dxPct / 100) * natW;
+    const dyPx = (dyPct / 100) * natH;
+    const rightPx = startXPx + startSidePx;
+    const bottomPx = startYPx + startSidePx;
+
+    let anchorX = startXPx;
+    let anchorY = startYPx;
+    let signX = 1;
+    let signY = 1;
+    let candidate = startSidePx;
+
+    if (handle === 'nw') {
+      anchorX = rightPx;
+      anchorY = bottomPx;
+      signX = -1;
+      signY = -1;
+      candidate = startSidePx + Math.max(-dxPx, -dyPx);
+    } else if (handle === 'ne') {
+      anchorX = startXPx;
+      anchorY = bottomPx;
+      signX = 1;
+      signY = -1;
+      candidate = startSidePx + Math.max(dxPx, -dyPx);
+    } else if (handle === 'sw') {
+      anchorX = rightPx;
+      anchorY = startYPx;
+      signX = -1;
+      signY = 1;
+      candidate = startSidePx + Math.max(-dxPx, dyPx);
+    } else if (handle === 'se') {
+      anchorX = startXPx;
+      anchorY = startYPx;
+      signX = 1;
+      signY = 1;
+      candidate = startSidePx + Math.max(dxPx, dyPx);
+    } else if (handle === 'n') {
+      anchorX = startXPx;
+      anchorY = bottomPx;
+      signX = 1;
+      signY = -1;
+      candidate = startSidePx - dyPx;
+    } else if (handle === 's') {
+      anchorX = startXPx;
+      anchorY = startYPx;
+      signX = 1;
+      signY = 1;
+      candidate = startSidePx + dyPx;
+    } else if (handle === 'w') {
+      anchorX = rightPx;
+      anchorY = startYPx;
+      signX = -1;
+      signY = 1;
+      candidate = startSidePx - dxPx;
+    } else if (handle === 'e') {
+      anchorX = startXPx;
+      anchorY = startYPx;
+      signX = 1;
+      signY = 1;
+      candidate = startSidePx + dxPx;
+    }
+
+    const maxAvailableX = signX > 0 ? natW - anchorX : anchorX;
+    const maxAvailableY = signY > 0 ? natH - anchorY : anchorY;
+    const side = clamp(candidate, minSidePx, Math.min(maxAvailableX, maxAvailableY));
+    const nextXPx = signX > 0 ? anchorX : anchorX - side;
+    const nextYPx = signY > 0 ? anchorY : anchorY - side;
+
+    return {
+      xPercent: round2((nextXPx / natW) * 100),
+      yPercent: round2((nextYPx / natH) * 100),
+      widthPercent: round2((side / natW) * 100),
+      heightPercent: round2((side / natH) * 100),
+    };
+  };
+
+  const applyFreeDrag = (
+    handle: DragHandle,
+    dxPct: number,
+    dyPct: number,
+    start: ImageCropRect,
+    originPct: { x: number; y: number },
+    curPct: { x: number; y: number }
+  ): ImageCropRect => {
+    const minPct = 5;
+
+    if (handle === 'move') {
+      return {
+        ...start,
+        xPercent: round2(clamp(start.xPercent + dxPct, 0, 100 - start.widthPercent)),
+        yPercent: round2(clamp(start.yPercent + dyPct, 0, 100 - start.heightPercent)),
+      };
+    }
+
+    if (handle === 'draw') {
+      const left = clamp(Math.min(originPct.x, curPct.x), 0, 100 - minPct);
+      const top = clamp(Math.min(originPct.y, curPct.y), 0, 100 - minPct);
+      const right = clamp(Math.max(originPct.x, curPct.x), left + minPct, 100);
+      const bottom = clamp(Math.max(originPct.y, curPct.y), top + minPct, 100);
+      return {
+        xPercent: round2(left),
+        yPercent: round2(top),
+        widthPercent: round2(right - left),
+        heightPercent: round2(bottom - top),
+      };
+    }
+
+    let left = start.xPercent;
+    let top = start.yPercent;
+    let right = start.xPercent + start.widthPercent;
+    let bottom = start.yPercent + start.heightPercent;
+
+    if (handle.includes('w')) {
+      left = clamp(start.xPercent + dxPct, 0, right - minPct);
+    }
+    if (handle.includes('e')) {
+      right = clamp(start.xPercent + start.widthPercent + dxPct, left + minPct, 100);
+    }
+    if (handle.includes('n')) {
+      top = clamp(start.yPercent + dyPct, 0, bottom - minPct);
+    }
+    if (handle.includes('s')) {
+      bottom = clamp(start.yPercent + start.heightPercent + dyPct, top + minPct, 100);
+    }
+
+    return {
+      xPercent: round2(left),
+      yPercent: round2(top),
+      widthPercent: round2(right - left),
+      heightPercent: round2(bottom - top),
+    };
+  };
+
+  const getPointerPct = (clientX: number, clientY: number) => {
+    const el = stageWrapRef.current;
+    if (!el) return { x: 0, y: 0 };
+    const rect = el.getBoundingClientRect();
+    const w = Math.max(1, rect.width);
+    const h = Math.max(1, rect.height);
+    return {
+      x: clamp(((clientX - rect.left) / w) * 100, 0, 100),
+      y: clamp(((clientY - rect.top) / h) * 100, 0, 100),
+    };
+  };
+
+  const startDrag = (handle: DragHandle, e: React.PointerEvent<HTMLElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const wrap = stageWrapRef.current;
+    if (!wrap) return;
+    wrap.setPointerCapture(e.pointerId);
+    const originPct = getPointerPct(e.clientX, e.clientY);
+    dragSessionRef.current = {
+      handle,
+      startX: e.clientX,
+      startY: e.clientY,
+      startRect: activeRect,
+      drawOriginPct: originPct,
+    };
+  };
+
+  const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const session = dragSessionRef.current;
+    const wrap = stageWrapRef.current;
+    if (!session || !wrap) return;
+    const bounds = wrap.getBoundingClientRect();
+    if (bounds.width <= 0 || bounds.height <= 0) return;
+
+    const dxPct = ((e.clientX - session.startX) / bounds.width) * 100;
+    const dyPct = ((e.clientY - session.startY) / bounds.height) * 100;
+    const curPct = getPointerPct(e.clientX, e.clientY);
+
+    const nextRect =
+      mode === 'thumbnail'
+        ? applySquareDrag(
+            session.handle,
+            dxPct,
+            dyPct,
+            session.startRect,
+            session.drawOriginPct,
+            curPct
+          )
+        : applyFreeDrag(
+            session.handle,
+            dxPct,
+            dyPct,
+            session.startRect,
+            session.drawOriginPct,
+            curPct
+          );
+
+    setActiveRect(nextRect);
+  };
+
+  const finishDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragSessionRef.current) return;
+    dragSessionRef.current = null;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleConfirm = async () => {
+    if (isSaving) return;
+    setIsSaving(true);
+    setError(null);
+    try {
+      if (mode === 'display') {
+        const nextCrop = isEssentiallyFullRect(displayRect) ? null : displayRect;
+        await onApplyDisplayCrop(nextCrop);
+        if (canSaveThumbnail && alsoUpdateThumbnail) {
+          const thumbDataUrl = await cropImageBufferToThumbnailDataUrl(
+            fileData,
+            mimeType,
+            nextCrop || FULL_RECT,
+            160
+          );
+          await onSaveThumbnail(thumbDataUrl);
+        }
+      } else {
+        const thumbDataUrl = await cropImageBufferToThumbnailDataUrl(
+          fileData,
+          mimeType,
+          thumbRect,
+          160
+        );
+        await onSaveThumbnail(thumbDataUrl);
+      }
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save selection.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleReset = () => {
+    if (mode === 'display') {
+      setDisplayRect({ ...FULL_RECT });
+    } else if (natSize) {
+      setThumbRect(computeCenteredSquareRect(natSize.width, natSize.height, 0.6));
+    }
+  };
+
+  const handleSwitchMode = (nextMode: ImageCropMode) => {
+    setMode(nextMode);
+    setError(null);
+    if (nextMode === 'thumbnail' && natSize && !thumbInitializedRef.current) {
+      thumbInitializedRef.current = true;
+      setThumbRect(computeCenteredSquareRect(natSize.width, natSize.height, 0.6));
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 backdrop-blur-xs p-0 sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="image-crop-modal-title"
+      onClick={() => {
+        if (!isSaving) onClose();
+      }}
+    >
+      <div
+        className="w-full sm:max-w-4xl max-h-[92dvh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Modal Header */}
+        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Crop className="w-5 h-5 text-[#0F5C6E] dark:text-sky-400 shrink-0" aria-hidden="true" />
+            <div className="min-w-0">
+              <h2
+                id="image-crop-modal-title"
+                className="text-base font-semibold text-slate-900 dark:text-white truncate"
+              >
+                {mode === 'display' ? 'Crop Pattern Image Borders' : 'Select Pattern Thumbnail'}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                {patternName}
+                {pixelSummary
+                  ? ` · Selection: ${pixelSummary.wPx} × ${pixelSummary.hPx} px (of ${pixelSummary.natW} × ${pixelSummary.natH} px)`
+                  : ''}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={isSaving}
+            onClick={onClose}
+            aria-label="Close image crop dialog"
+            className="min-w-[40px] min-h-[40px] -mr-2 flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer disabled:opacity-40"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Mode Switcher & Instructions */}
+        <div className="px-5 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/75 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div className="inline-flex rounded-lg bg-slate-200/75 dark:bg-slate-800 p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => handleSwitchMode('display')}
+              className={`px-3 py-1.5 rounded-md font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                mode === 'display'
+                  ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Crop Pattern Display</span>
+            </button>
+
+            {canSaveThumbnail && (
+              <button
+                type="button"
+                onClick={() => handleSwitchMode('thumbnail')}
+                className={`px-3 py-1.5 rounded-md font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                  mode === 'thumbnail'
+                    ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <Square className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Thumbnail from Image</span>
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleReset}
+            className="inline-flex items-center gap-1.5 min-h-[32px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>{mode === 'display' ? 'Reset Full Image' : 'Center Square'}</span>
+          </button>
+        </div>
+
+        {/* Interactive Image Selection Stage */}
+        <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden bg-slate-100 dark:bg-slate-950">
+          <div className="flex-1 min-w-0 min-h-[260px] p-4 sm:p-6 flex items-center justify-center overflow-auto">
+            {sourceUrl ? (
+              <div
+                ref={stageWrapRef}
+                onPointerDown={(e) => startDrag('draw', e)}
+                onPointerMove={handleStagePointerMove}
+                onPointerUp={finishDrag}
+                onPointerCancel={finishDrag}
+                style={{ touchAction: 'none' }}
+                className="relative inline-block overflow-hidden rounded-lg border border-slate-300 dark:border-slate-700 bg-white shadow-sm select-none cursor-crosshair"
+              >
+                <img
+                  ref={imgRef}
+                  src={sourceUrl}
+                  alt={`Source image for ${patternName}`}
+                  referrerPolicy="no-referrer"
+                  draggable={false}
+                  onLoad={handleImageLoad}
+                  className="block max-w-full max-h-[54vh] w-auto h-auto pointer-events-none"
+                />
+
+                {/* Selected Crop Frame with Dimmed Outside Scrim */}
+                <div
+                  onPointerDown={(e) => startDrag('move', e)}
+                  style={{
+                    left: `${activeRect.xPercent}%`,
+                    top: `${activeRect.yPercent}%`,
+                    width: `${activeRect.widthPercent}%`,
+                    height: `${activeRect.heightPercent}%`,
+                    boxShadow: '0 0 0 9999px rgba(15, 23, 42, 0.56)',
+                  }}
+                  className="absolute border-2 border-white shadow-sm cursor-move"
+                >
+                  {/* Alignment Rule-of-Thirds Gridlines */}
+                  <div className="absolute inset-0 pointer-events-none">
+                    <div className="absolute left-1/3 top-0 bottom-0 border-l border-white/35" />
+                    <div className="absolute left-2/3 top-0 bottom-0 border-l border-white/35" />
+                    <div className="absolute top-1/3 left-0 right-0 border-t border-white/35" />
+                    <div className="absolute top-2/3 left-0 right-0 border-t border-white/35" />
+                  </div>
+
+                  {/* Corner Resize Handles */}
+                  <button
+                    type="button"
+                    aria-label="Resize top-left corner"
+                    onPointerDown={(e) => startDrag('nw', e)}
+                    className="absolute -top-2 -left-2 w-4 h-4 rounded-full bg-[#0F5C6E] border-2 border-white shadow cursor-nwse-resize"
+                  />
+                  <button
+                    type="button"
+                    aria-label="Resize top-right corner"
+                    onPointerDown={(e) => startDrag('ne', e)}
+                    className="absolute -top-2 -right-2 w-4 h-4 rounded-full bg-[#0F5C6E] border-2 border-white shadow cursor-nesw-resize"
+                  />
+                  <button
+                    type="button"
+                    aria-label="Resize bottom-left corner"
+                    onPointerDown={(e) => startDrag('sw', e)}
+                    className="absolute -bottom-2 -left-2 w-4 h-4 rounded-full bg-[#0F5C6E] border-2 border-white shadow cursor-nesw-resize"
+                  />
+                  <button
+                    type="button"
+                    aria-label="Resize bottom-right corner"
+                    onPointerDown={(e) => startDrag('se', e)}
+                    className="absolute -bottom-2 -right-2 w-4 h-4 rounded-full bg-[#0F5C6E] border-2 border-white shadow cursor-nwse-resize"
+                  />
+
+                  {/* Edge Resize Handles */}
+                  <button
+                    type="button"
+                    aria-label="Resize top edge"
+                    onPointerDown={(e) => startDrag('n', e)}
+                    className="absolute -top-1.5 left-1/2 -translate-x-1/2 w-6 h-3 rounded-full bg-white border border-slate-500 shadow cursor-ns-resize"
+                  />
+                  <button
+                    type="button"
+                    aria-label="Resize bottom edge"
+                    onPointerDown={(e) => startDrag('s', e)}
+                    className="absolute -bottom-1.5 left-1/2 -translate-x-1/2 w-6 h-3 rounded-full bg-white border border-slate-500 shadow cursor-ns-resize"
+                  />
+                  <button
+                    type="button"
+                    aria-label="Resize left edge"
+                    onPointerDown={(e) => startDrag('w', e)}
+                    className="absolute top-1/2 -left-1.5 -translate-y-1/2 w-3 h-6 rounded-full bg-white border border-slate-500 shadow cursor-ew-resize"
+                  />
+                  <button
+                    type="button"
+                    aria-label="Resize right edge"
+                    onPointerDown={(e) => startDrag('e', e)}
+                    className="absolute top-1/2 -right-1.5 -translate-y-1/2 w-3 h-6 rounded-full bg-white border border-slate-500 shadow cursor-ew-resize"
+                  />
+                </div>
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500 dark:text-slate-400">Loading image...</p>
+            )}
+          </div>
+
+          {/* Right Info / Live Thumbnail Preview Sidebar */}
+          <aside className="w-full md:w-64 shrink-0 border-t md:border-t-0 md:border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-4 overflow-y-auto">
+            {mode === 'display' ? (
+              <>
+                <div className="space-y-1.5">
+                  <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                    Crop Borders Out
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                    Drag the white frame edges or draw a box around your knitting chart. Borders outside the frame are hidden in both the workspace and PDF exports.
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-1.5 text-[11px] font-mono-tabular text-slate-600 dark:text-slate-300">
+                  <div className="flex justify-between">
+                    <span>Left / Top</span>
+                    <span>
+                      {Math.round(displayRect.xPercent)}% / {Math.round(displayRect.yPercent)}%
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>Width / Height</span>
+                    <span>
+                      {Math.round(displayRect.widthPercent)}% × {Math.round(displayRect.heightPercent)}%
+                    </span>
+                  </div>
+                </div>
+
+                {canSaveThumbnail && (
+                  <label className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer pt-1">
+                    <input
+                      type="checkbox"
+                      checked={alsoUpdateThumbnail}
+                      onChange={(e) => setAlsoUpdateThumbnail(e.target.checked)}
+                      className="mt-0.5 w-3.5 h-3.5 accent-[#0F5C6E]"
+                    />
+                    <span>Also save a square thumbnail from this cropped area</span>
+                  </label>
+                )}
+
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Original borders are preserved safely so you can widen or reset the crop anytime.
+                </p>
+              </>
+            ) : (
+              <>
+                <div className="space-y-1.5">
+                  <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+                    <ImageIcon className="w-3.5 h-3.5 text-[#0F5C6E] dark:text-sky-400" aria-hidden="true" />
+                    <span>Live Thumbnail Preview</span>
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                    Move or resize the square selection over any motif or section of the image to use as its thumbnail icon.
+                  </p>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 flex items-center gap-3">
+                  <canvas
+                    ref={previewCanvasRef}
+                    width={128}
+                    height={128}
+                    className="w-16 h-16 rounded-xl border border-slate-200 dark:border-slate-700 bg-white shrink-0"
+                  />
+                  <div className="space-y-1 text-[11px] text-slate-600 dark:text-slate-300">
+                    <p className="font-semibold text-slate-800 dark:text-white">
+                      Library &amp; Toolbar Icon
+                    </p>
+                    <p className="font-mono-tabular text-slate-500 dark:text-slate-400">
+                      {pixelSummary ? `${pixelSummary.wPx} × ${pixelSummary.hPx} px` : '1:1 Square'}
+                    </p>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {error && <p className="text-xs text-red-600 dark:text-red-400">{error}</p>}
+          </aside>
+        </div>
+
+        {/* Modal Footer */}
+        <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/80 flex items-center justify-between gap-3 shrink-0">
+          <p className="hidden sm:block text-xs text-slate-500 dark:text-slate-400">
+            Drag inside to reposition, drag handles to resize, or drag outside to draw a new box.
+          </p>
+
+          <div className="flex items-center gap-2 ml-auto">
+            <button
+              type="button"
+              disabled={isSaving}
+              onClick={onClose}
+              className="min-h-[40px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 cursor-pointer disabled:opacity-40"
+            >
+              Cancel
+            </button>
+
+            <button
+              type="button"
+              disabled={isSaving || !natSize}
+              onClick={handleConfirm}
+              className="min-h-[40px] px-4 inline-flex items-center gap-1.5 rounded-xl bg-[#0F5C6E] hover:bg-[#0D4B59] text-white text-xs font-semibold cursor-pointer disabled:opacity-40 whitespace-nowrap"
+            >
+              <Check className="w-4 h-4" aria-hidden="true" />
+              <span>
+                {isSaving
+                  ? 'Saving...'
+                  : mode === 'display'
+                  ? isEssentiallyFullRect(displayRect)
+                    ? 'Use Full Image'
+                    : 'Apply Crop'
+                  : 'Save Thumbnail'}
+              </span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

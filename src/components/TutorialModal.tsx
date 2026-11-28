@@ -44,9 +44,14 @@ const TUTORIAL_STEPS: TutorialStep[] = [
           'Click Create Grid to build a custom stitch grid, upload knitting images or pick symbols, paint cells by clicking or dragging, and choose Private or Public visibility. Any custom grid pattern you own can be reopened and modified later with Edit Grid in the Pattern Library or canvas toolbar.',
       },
       {
-        heading: 'Thumbnails, Quick-Switch Bar & Header Menu',
+        heading: 'Crop Image Borders & Pick Thumbnails',
         detail:
-          'Upload custom thumbnails and pin patterns to the Quick-Switch Bar for one-click switching. On narrower screens, any top bar buttons (Import File, Create Grid, Tutorial, Low Light, Admin, or Account) that do not fit automatically move into the Menu dropdown.',
+          'On uploaded image patterns, click Crop in the canvas toolbar (or Crop Borders in the Pattern Library) to trim margins and borders non-destructively—you can readjust or reset to the full image anytime. Owners can also click Thumb (or Thumb from Image) to pick a square portion of an uploaded image—or upload a separate photo—as the pattern thumbnail and pin patterns to the Quick-Switch Bar.',
+      },
+      {
+        heading: 'Responsive Top Bar Menu',
+        detail:
+          'On narrower screens, any top bar buttons (Import File, Create Grid, Tutorial, Low Light, Admin, or Account) that do not fit automatically move into the Menu dropdown.',
       },
       {
         heading: 'Zoom, Navigate Pages & Lock Cursors',
@@ -54,7 +59,7 @@ const TUTORIAL_STEPS: TutorialStep[] = [
           'Use the canvas toolbar to zoom in or out, page through multi-page PDFs, and toggle the Lock button whenever you want to keep cursor lines safely in place while knitting.',
       },
     ],
-    tip: 'Click your current pattern name in the top bar anytime to search the Pattern Library, toggle Public/Private visibility, or edit saved grid patterns.',
+    tip: 'Click your current pattern name in the top bar anytime to search the Pattern Library, crop image borders, toggle Public/Private visibility, or edit saved grid patterns.',
   },
   {
     id: 'counters',

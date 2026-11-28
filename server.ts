@@ -12,6 +12,7 @@ import type {
   CustomGridStampData,
   ExtraCounterColor,
   ExtraCounterItem,
+  ImageCropRect,
   PatternNote,
   RowDirection,
   UserRole,
@@ -71,6 +72,7 @@ const DEFAULT_CURSOR: CursorState = {
   linkStitchToCursor: false,
   rowDirection: 'bottom-up',
   color: 'amber',
+  imageCrop: null,
 };
 
 const DEFAULT_COUNTERS: CounterState = {
@@ -229,6 +231,24 @@ function clampNum(val: unknown, min: number, max: number, fallback: number): num
   return Math.max(min, Math.min(max, val));
 }
 
+function sanitizeImageCrop(
+  raw: unknown,
+  fallback: ImageCropRect | null | undefined
+): ImageCropRect | null {
+  if (raw === null) return null;
+  if (raw === undefined) return fallback ?? null;
+  if (typeof raw !== 'object' || Array.isArray(raw)) return fallback ?? null;
+  const obj = raw as Partial<ImageCropRect>;
+  const xPercent = Number(clampNum(obj.xPercent, 0, 95, 0).toFixed(2));
+  const yPercent = Number(clampNum(obj.yPercent, 0, 95, 0).toFixed(2));
+  const widthPercent = Number(clampNum(obj.widthPercent, 5, 100 - xPercent, 100 - xPercent).toFixed(2));
+  const heightPercent = Number(clampNum(obj.heightPercent, 5, 100 - yPercent, 100 - yPercent).toFixed(2));
+  if (xPercent <= 0.1 && yPercent <= 0.1 && widthPercent >= 99.8 && heightPercent >= 99.8) {
+    return null;
+  }
+  return { xPercent, yPercent, widthPercent, heightPercent };
+}
+
 function sanitizeCursor(raw: unknown, fallback: CursorState): CursorState {
   const src = raw && typeof raw === 'object' ? (raw as Partial<CursorState>) : {};
   const validColors: CursorColor[] = ['amber', 'sky', 'teal', 'rose'];
@@ -256,6 +276,7 @@ function sanitizeCursor(raw: unknown, fallback: CursorState): CursorState {
       ? (src.rowDirection as RowDirection)
       : fallback.rowDirection,
     color: validColors.includes(src.color as CursorColor) ? (src.color as CursorColor) : fallback.color,
+    imageCrop: sanitizeImageCrop(src.imageCrop, fallback.imageCrop),
   };
 }
 

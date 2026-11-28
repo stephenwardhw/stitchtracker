@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  Crop,
   FolderOpen,
   Globe,
   Grid,
@@ -38,6 +39,7 @@ interface ProjectLibraryModalProps {
   onUploadFile: (file: File) => Promise<void>;
   onOpenGridBuilder: () => void;
   onEditGridPattern: (id: string) => Promise<void>;
+  onOpenCropForProject: (id: string, mode: 'display' | 'thumbnail') => Promise<void>;
   onDeleteProject: (id: string) => Promise<void>;
   onRenameProject: (id: string, newName: string) => Promise<void>;
   onTogglePublic: (id: string, nextIsPublic: boolean) => Promise<void>;
@@ -61,6 +63,7 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
   onUploadFile,
   onOpenGridBuilder,
   onEditGridPattern,
+  onOpenCropForProject,
   onDeleteProject,
   onRenameProject,
   onTogglePublic,
@@ -539,6 +542,26 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
                           <span>{isPinned ? 'In Toolbar' : 'Add to Toolbar'}</span>
                         </button>
 
+                        {p.sourceType === 'image' && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setUploadError(null);
+                              try {
+                                await onOpenCropForProject(p.id, 'display');
+                              } catch (err) {
+                                setUploadError(
+                                  err instanceof Error ? err.message : 'Unable to open crop editor.'
+                                );
+                              }
+                            }}
+                            className="min-h-[32px] px-2 inline-flex items-center gap-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            <Crop className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>{p.cursor.imageCrop ? 'Edit Crop' : 'Crop Borders'}</span>
+                          </button>
+                        )}
+
                         {isOwner && (
                           <>
                             <button
@@ -605,6 +628,28 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
                               </button>
                             )}
 
+                            {p.sourceType === 'image' && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  setUploadError(null);
+                                  try {
+                                    await onOpenCropForProject(p.id, 'thumbnail');
+                                  } catch (err) {
+                                    setUploadError(
+                                      err instanceof Error
+                                        ? err.message
+                                        : 'Unable to open thumbnail selector.'
+                                    );
+                                  }
+                                }}
+                                className="min-h-[32px] px-2 inline-flex items-center gap-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+                              >
+                                <Crop className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>Thumb from Image</span>
+                              </button>
+                            )}
+
                             <button
                               type="button"
                               disabled={isUploadingThumb}
@@ -616,7 +661,7 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
                                 {isUploadingThumb
                                   ? 'Saving...'
                                   : p.thumbnailDataUrl
-                                  ? 'Change Thumb'
+                                  ? 'Upload Thumb'
                                   : 'Set Thumb'}
                               </span>
                             </button>

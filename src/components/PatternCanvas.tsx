@@ -5,10 +5,12 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Crop,
   Crosshair,
   Grid,
   GripHorizontal,
   GripVertical,
+  ImagePlus,
   Lock,
   MapPin,
   MessageSquareText,
@@ -26,6 +28,7 @@ import {
   PatternNote,
   PatternSourceType,
 } from '../types/pattern';
+import { cropImageBufferToBlobUrl } from '../utils/thumbnail';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -43,7 +46,9 @@ interface PatternCanvasProps {
   activeNoteId: string | null;
   isCalibratingBox: boolean;
   canEditGrid?: boolean;
+  canSaveThumbnail?: boolean;
   onEditGrid?: () => void;
+  onOpenCropModal?: (mode: 'display' | 'thumbnail') => void;
   onCalibratingBoxChange: (active: boolean) => void;
   onPageCountDetected: (count: number) => void;
   onPageChange: (page: number) => void;
@@ -117,7 +122,9 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
   activeNoteId,
   isCalibratingBox,
   canEditGrid = false,
+  canSaveThumbnail = false,
   onEditGrid,
+  onOpenCropModal,
   onCalibratingBoxChange,
   onPageCountDetected,
   onPageChange,
@@ -170,20 +177,57 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
     return () => ro.disconnect();
   }, []);
 
-  // Load Image URL when sourceType === 'image'
+  // Load Image URL when sourceType === 'image', applying non-destructive border crop if set
+  const cropX = cursor.imageCrop?.xPercent ?? 0;
+  const cropY = cursor.imageCrop?.yPercent ?? 0;
+  const cropW = cursor.imageCrop?.widthPercent ?? 100;
+  const cropH = cursor.imageCrop?.heightPercent ?? 100;
+  const hasActiveCrop =
+    Boolean(cursor.imageCrop) && !(cropX <= 0.15 && cropY <= 0.15 && cropW >= 99.7 && cropH >= 99.7);
+
   useEffect(() => {
     if (sourceType !== 'image') {
       setImageUrl(null);
       return;
     }
     setLoadError(null);
-    const blob = new Blob([fileData], { type: mimeType || 'image/png' });
-    const url = URL.createObjectURL(blob);
-    setImageUrl(url);
+    let cancelled = false;
+    let activeObjectUrl: string | null = null;
+
+    if (hasActiveCrop) {
+      cropImageBufferToBlobUrl(fileData, mimeType, {
+        xPercent: cropX,
+        yPercent: cropY,
+        widthPercent: cropW,
+        heightPercent: cropH,
+      })
+        .then(({ url }) => {
+          if (cancelled) {
+            URL.revokeObjectURL(url);
+            return;
+          }
+          activeObjectUrl = url;
+          setImageUrl(url);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          const fallbackBlob = new Blob([fileData], { type: mimeType || 'image/png' });
+          activeObjectUrl = URL.createObjectURL(fallbackBlob);
+          setImageUrl(activeObjectUrl);
+        });
+    } else {
+      const blob = new Blob([fileData], { type: mimeType || 'image/png' });
+      activeObjectUrl = URL.createObjectURL(blob);
+      setImageUrl(activeObjectUrl);
+    }
+
     return () => {
-      URL.revokeObjectURL(url);
+      cancelled = true;
+      if (activeObjectUrl) {
+        URL.revokeObjectURL(activeObjectUrl);
+      }
     };
-  }, [projectId, sourceType, mimeType, fileData]);
+  }, [projectId, sourceType, mimeType, fileData, hasActiveCrop, cropX, cropY, cropW, cropH]);
 
   // Load PDF document when sourceType === 'pdf'
   useEffect(() => {
@@ -573,6 +617,41 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
             {cursor.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
             <span>{cursor.locked ? 'Locked' : 'Lock'}</span>
           </button>
+
+          {sourceType === 'image' && onOpenCropModal && (
+            <>
+              <button
+                type="button"
+                onClick={() => onOpenCropModal('display')}
+                aria-pressed={hasActiveCrop}
+                title={
+                  hasActiveCrop
+                    ? 'Adjust or reset cropped image borders'
+                    : 'Crop out image borders or select a portion of the image'
+                }
+                className={`inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  hasActiveCrop
+                    ? 'border-[#0F5C6E]/35 bg-[#0F5C6E]/10 text-[#0F5C6E] dark:border-sky-400/35 dark:bg-sky-400/15 dark:text-sky-300 font-semibold'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                <Crop className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">{hasActiveCrop ? 'Cropped' : 'Crop'}</span>
+              </button>
+
+              {canSaveThumbnail && (
+                <button
+                  type="button"
+                  onClick={() => onOpenCropModal('thumbnail')}
+                  title="Select a square portion of this image as the pattern thumbnail"
+                  className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <ImagePlus className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span className="hidden md:inline">Thumb</span>
+                </button>
+              )}
+            </>
+          )}
 
           {canEditGrid && onEditGrid && (
             <button

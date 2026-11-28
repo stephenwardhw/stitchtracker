@@ -1,5 +1,6 @@
 import { PDFDocument, PDFPage, StandardFonts, rgb, PDFFont, degrees } from 'pdf-lib';
 import { PatternNote, PatternProject } from '../types/pattern';
+import { cropImageBufferToPngBytes } from './thumbnail';
 
 const MARGIN_WIDTH = 232;
 const MARGIN_PAD_X = 16;
@@ -71,38 +72,6 @@ function wrapText(text: string, font: PDFFont, fontSize: number, maxWidth: numbe
   }
 
   return lines.length > 0 ? lines : [''];
-}
-
-async function imageBufferToPngBytes(buffer: ArrayBuffer, mimeType: string): Promise<{ bytes: Uint8Array; width: number; height: number }> {
-  const blob = new Blob([buffer], { type: mimeType || 'image/png' });
-  const url = URL.createObjectURL(blob);
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error('Unable to decode pattern image for PDF export.'));
-      el.src = url;
-    });
-
-    const width = img.naturalWidth || img.width || 1000;
-    const height = img.naturalHeight || img.height || 1000;
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Canvas 2D context unavailable');
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(0, 0, width, height);
-    ctx.drawImage(img, 0, 0, width, height);
-
-    const pngBlob = await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('Failed to encode image as PNG'))), 'image/png');
-    });
-    const pngBuf = await pngBlob.arrayBuffer();
-    return { bytes: new Uint8Array(pngBuf), width, height };
-  } finally {
-    URL.revokeObjectURL(url);
-  }
 }
 
 interface MarginRenderContext {
@@ -414,9 +383,10 @@ export async function exportAnnotatedPdf(
     const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
     const ctx: MarginRenderContext = { pdfDoc, fontRegular, fontBold, project };
 
-    const { bytes, width: imgW, height: imgH } = await imageBufferToPngBytes(
+    const { bytes, width: imgW, height: imgH } = await cropImageBufferToPngBytes(
       project.fileData.slice(0),
-      project.mimeType
+      project.mimeType,
+      project.cursor.imageCrop
     );
     const embeddedImg = await pdfDoc.embedPng(bytes);
 

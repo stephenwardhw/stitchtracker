@@ -15,6 +15,7 @@ import {
   EditableGridPatternInput,
   GridPatternBuilderModal,
 } from './components/GridPatternBuilderModal';
+import { ImageCropModal, ImageCropMode } from './components/ImageCropModal';
 import { NotesPanel } from './components/NotesPanel';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PatternCanvas } from './components/PatternCanvas';
@@ -30,6 +31,7 @@ import {
   CustomGridData,
   DEFAULT_COUNTER_STATE,
   DEFAULT_CURSOR_STATE,
+  ImageCropRect,
   PatternNote,
   PatternProject,
 } from './types/pattern';
@@ -40,6 +42,7 @@ import {
   fetchServerPatterns,
   getSessionStatus,
   logoutAccount,
+  savePatternStateToServer,
   ServerPatternSummary,
   setActivePatternOnServer,
   setPinnedPatternsOnServer,
@@ -147,6 +150,10 @@ export default function App() {
   const [isGridBuilderOpen, setIsGridBuilderOpen] = useState(false);
   const [editingGridPattern, setEditingGridPattern] =
     useState<EditableGridPatternInput | null>(null);
+  const [cropModalTarget, setCropModalTarget] = useState<{
+    projectId: string;
+    mode: ImageCropMode;
+  } | null>(null);
   const [isTutorialOpen, setIsTutorialOpen] = useState(false);
   const [isAccountOpen, setIsAccountOpen] = useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
@@ -744,6 +751,69 @@ export default function App() {
     showToast(thumbnailDataUrl ? 'Pattern thumbnail updated.' : 'Pattern thumbnail removed.');
   };
 
+  const handleOpenCropForProject = async (id: string, mode: ImageCropMode) => {
+    const user = currentUserRef.current;
+    if (!user) return;
+    const target = projects.find((p) => p.id === id);
+    if (!target) {
+      throw new Error('Pattern not found.');
+    }
+    if (target.sourceType !== 'image') {
+      throw new Error('Cropping is supported for image patterns.');
+    }
+    if (mode === 'thumbnail' && target.isOwner === false) {
+      throw new Error('Only the pattern owner can update the pattern thumbnail.');
+    }
+    if (target.fileData.byteLength === 0) {
+      await ensureBinaryLoaded(user.id, target);
+    }
+    setIsLibraryOpen(false);
+    setCropModalTarget({ projectId: id, mode });
+  };
+
+  const handleApplyDisplayCrop = async (projectId: string, crop: ImageCropRect | null) => {
+    const user = currentUserRef.current;
+    if (!user) return;
+    const now = Date.now();
+    let updatedTarget: PatternProject | null = null;
+    setProjects((prev) =>
+      prev.map((p) => {
+        if (p.id !== projectId) return p;
+        updatedTarget = {
+          ...p,
+          cursor: {
+            ...p.cursor,
+            imageCrop: crop,
+          },
+          updatedAt: now,
+        };
+        return updatedTarget;
+      })
+    );
+
+    if (updatedTarget) {
+      const targetProj = updatedTarget as PatternProject;
+      await cacheProjectForUser(user.id, targetProj);
+      if (projectId === activeProjectIdRef.current) {
+        setDirtyRevision((r) => r + 1);
+      } else {
+        await savePatternStateToServer(projectId, {
+          currentPage: targetProj.currentPage,
+          pageCount: targetProj.pageCount,
+          cursor: targetProj.cursor,
+          counters: targetProj.counters,
+          notes: targetProj.notes,
+        }).catch(() => {});
+      }
+    }
+
+    showToast(
+      crop
+        ? 'Applied display crop — borders hidden.'
+        : 'Restored full uploaded pattern image.'
+    );
+  };
+
   const handleSetPinnedPatterns = useCallback((nextIds: string[]) => {
     const user = currentUserRef.current;
     if (!user) return;
@@ -1120,10 +1190,19 @@ export default function App() {
               activeNoteId={activeNoteId}
               isCalibratingBox={isCalibratingBox}
               canEditGrid={Boolean(activeProject.isOwner !== false && activeProject.hasGridData)}
+              canSaveThumbnail={activeProject.isOwner !== false}
               onEditGrid={() => {
                 void handleOpenEditGrid(activeProject.id).catch((err) => {
                   showToast(
                     err instanceof Error ? err.message : 'Unable to open grid pattern editor.',
+                    'error'
+                  );
+                });
+              }}
+              onOpenCropModal={(mode) => {
+                void handleOpenCropForProject(activeProject.id, mode).catch((err) => {
+                  showToast(
+                    err instanceof Error ? err.message : 'Unable to open image cropper.',
                     'error'
                   );
                 });
@@ -1427,6 +1506,7 @@ export default function App() {
           setIsGridBuilderOpen(true);
         }}
         onEditGridPattern={handleOpenEditGrid}
+        onOpenCropForProject={handleOpenCropForProject}
         onDeleteProject={handleDeleteProject}
         onRenameProject={handleRenameProject}
         onTogglePublic={handleTogglePublic}
@@ -1450,6 +1530,33 @@ export default function App() {
         onSaveToWorkspace={handleSaveGridPattern}
         onPdfExported={(fileName) => showToast(`Exported ${fileName}.`)}
       />
+
+      {/* Image Border Cropper & Thumbnail Region Selector */}
+      {(() => {
+        const cropProject = cropModalTarget
+          ? projects.find((p) => p.id === cropModalTarget.projectId) || null
+          : null;
+        return (
+          <ImageCropModal
+            isOpen={Boolean(cropModalTarget && cropProject && cropProject.fileData.byteLength > 0)}
+            patternName={cropProject?.name || ''}
+            fileData={cropProject?.fileData || new ArrayBuffer(0)}
+            mimeType={cropProject?.mimeType || 'image/png'}
+            initialMode={cropModalTarget?.mode || 'display'}
+            initialDisplayCrop={cropProject?.cursor.imageCrop}
+            canSaveThumbnail={cropProject ? cropProject.isOwner !== false : false}
+            onClose={() => setCropModalTarget(null)}
+            onApplyDisplayCrop={async (crop) => {
+              if (!cropProject) return;
+              await handleApplyDisplayCrop(cropProject.id, crop);
+            }}
+            onSaveThumbnail={async (thumbUrl) => {
+              if (!cropProject) return;
+              await handleUpdateThumbnail(cropProject.id, thumbUrl);
+            }}
+          />
+        );
+      })()}
 
       {/* Interactive Tutorial / User Guide */}
       <TutorialModal

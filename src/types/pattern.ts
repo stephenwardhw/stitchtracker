@@ -3,6 +3,13 @@ export type RowDirection = 'bottom-up' | 'top-down';
 export type CursorColor = 'amber' | 'sky' | 'teal' | 'rose';
 export type ExtraCounterColor = 'teal' | 'amber' | 'sky' | 'rose' | 'violet' | 'emerald';
 
+export interface ImageCropRect {
+  xPercent: number;
+  yPercent: number;
+  widthPercent: number;
+  heightPercent: number;
+}
+
 export interface CursorState {
   xPercent: number;
   yPercent: number;
@@ -18,6 +25,7 @@ export interface CursorState {
   linkStitchToCursor: boolean;
   rowDirection: RowDirection;
   color: CursorColor;
+  imageCrop?: ImageCropRect | null;
 }
 
 export interface ExtraCounterItem {
@@ -131,6 +139,7 @@ export const DEFAULT_CURSOR_STATE: CursorState = {
   linkStitchToCursor: false,
   rowDirection: 'bottom-up',
   color: 'amber',
+  imageCrop: null,
 };
 
 export const DEFAULT_COUNTER_STATE: CounterState = {
