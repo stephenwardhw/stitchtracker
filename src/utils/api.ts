@@ -14,6 +14,7 @@ export interface ServerPatternSummary {
   sourceType: PatternSourceType;
   mimeType: string;
   pageCount: number;
+  thumbnailDataUrl?: string | null;
   isOwner: boolean;
   ownerUsername: string;
   sharedWithUsernames: string[];
@@ -238,6 +239,17 @@ export async function setActivePatternOnServer(patternId: string): Promise<void>
   });
 }
 
+export async function setPinnedPatternsOnServer(patternIds: string[]): Promise<string[]> {
+  const data = await apiFetch<{ ok: boolean; pinnedPatternIds: string[] }>(
+    '/api/auth/pinned-patterns',
+    {
+      method: 'PUT',
+      body: JSON.stringify({ patternIds }),
+    }
+  );
+  return data.pinnedPatternIds;
+}
+
 export async function fetchUserDirectory(): Promise<DirectoryUser[]> {
   const data = await apiFetch<{ users: DirectoryUser[] }>('/api/users/directory');
   return data.users;
@@ -246,10 +258,12 @@ export async function fetchUserDirectory(): Promise<DirectoryUser[]> {
 export async function fetchServerPatterns(): Promise<{
   patterns: ServerPatternSummary[];
   lastActivePatternId: string | null;
+  pinnedPatternIds: string[];
 }> {
   return apiFetch<{
     patterns: ServerPatternSummary[];
     lastActivePatternId: string | null;
+    pinnedPatternIds: string[];
   }>('/api/patterns');
 }
 
@@ -326,6 +340,27 @@ export async function updatePatternMetaOnServer(
     {
       method: 'PATCH',
       body: JSON.stringify(patch),
+    }
+  );
+}
+
+export async function updatePatternThumbnailOnServer(
+  patternId: string,
+  thumbnailDataUrl: string | null
+): Promise<{ thumbnailDataUrl: string | null; updatedAt: number }> {
+  if (thumbnailDataUrl === null) {
+    return apiFetch<{ ok: boolean; thumbnailDataUrl: string | null; updatedAt: number }>(
+      `/api/patterns/${encodeURIComponent(patternId)}/thumbnail`,
+      {
+        method: 'DELETE',
+      }
+    );
+  }
+  return apiFetch<{ ok: boolean; thumbnailDataUrl: string | null; updatedAt: number }>(
+    `/api/patterns/${encodeURIComponent(patternId)}/thumbnail`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ thumbnailDataUrl }),
     }
   );
 }

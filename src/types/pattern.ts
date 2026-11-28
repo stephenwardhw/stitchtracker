@@ -60,6 +60,7 @@ export interface AuthUser {
   displayName: string;
   role: UserRole;
   lastActivePatternId: string | null;
+  pinnedPatternIds?: string[];
   createdAt?: number;
 }
 
@@ -87,6 +88,7 @@ export interface PatternProject {
   cursor: CursorState;
   counters: CounterState;
   notes: PatternNote[];
+  thumbnailDataUrl?: string | null;
   updatedAt: number;
   isSample?: boolean;
   isOwner?: boolean;

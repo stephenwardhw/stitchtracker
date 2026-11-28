@@ -20,6 +20,7 @@ export interface UserRecord {
   resetTokenHash?: string | null;
   resetTokenExpiresAt?: number | null;
   lastActivePatternId: string | null;
+  pinnedPatternIds?: string[];
   createdAt: number;
 }
 
@@ -30,6 +31,7 @@ export interface PatternMetadataRecord {
   sourceType: PatternSourceType;
   mimeType: string;
   pageCount: number;
+  thumbnailDataUrl?: string | null;
   sharedWithUserIds: string[];
   isSample?: boolean;
   createdAt: number;
@@ -162,6 +164,9 @@ function mapUserRow(row: RowDataPacket): UserRecord {
         ? Number(row.reset_token_expires_at)
         : null,
     lastActivePatternId: row.last_active_pattern_id ? String(row.last_active_pattern_id) : null,
+    pinnedPatternIds: parseJsonCol<string[]>(row.pinned_pattern_ids, []).filter(
+      (id): id is string => typeof id === 'string' && id.length > 0
+    ),
     createdAt: Number(row.created_at),
   };
 }
@@ -178,6 +183,7 @@ async function createSchemaTables(dbPool: Pool): Promise<void> {
       reset_token_hash VARCHAR(128) NULL,
       reset_token_expires_at BIGINT NULL,
       last_active_pattern_id VARCHAR(80) NULL,
+      pinned_pattern_ids JSON NULL,
       created_at BIGINT NOT NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
@@ -190,6 +196,7 @@ async function createSchemaTables(dbPool: Pool): Promise<void> {
       source_type ENUM('pdf', 'image') NOT NULL,
       mime_type VARCHAR(128) NOT NULL,
       page_count INT NOT NULL DEFAULT 1,
+      thumbnail_data_url MEDIUMTEXT NULL,
       is_sample TINYINT(1) NOT NULL DEFAULT 0,
       created_at BIGINT NOT NULL,
       updated_at BIGINT NOT NULL,
@@ -237,6 +244,28 @@ async function createSchemaTables(dbPool: Pool): Promise<void> {
         FOREIGN KEY (pattern_id) REFERENCES patterns (id) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
+
+  await ensureColumnExists(dbPool, 'users', 'pinned_pattern_ids', 'JSON NULL');
+  await ensureColumnExists(dbPool, 'patterns', 'thumbnail_data_url', 'MEDIUMTEXT NULL');
+}
+
+async function ensureColumnExists(
+  dbPool: Pool,
+  tableName: 'users' | 'patterns',
+  columnName: string,
+  columnDefinitionSql: string
+): Promise<void> {
+  const [rows] = await dbPool.execute<RowDataPacket[]>(
+    `SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?
+     LIMIT 1`,
+    [tableName, columnName]
+  );
+  if (rows.length === 0) {
+    await dbPool.execute(
+      `ALTER TABLE \`${tableName}\` ADD COLUMN \`${columnName}\` ${columnDefinitionSql}`
+    );
+  }
 }
 
 export async function migrateLegacyStoreToMysql(dbPool?: Pool): Promise<{
@@ -495,8 +524,8 @@ export async function createUser(user: UserRecord): Promise<void> {
     await db.execute(
       `INSERT INTO users (
         id, username, display_name, role, password_hash, token_version,
-        reset_token_hash, reset_token_expires_at, last_active_pattern_id, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        reset_token_hash, reset_token_expires_at, last_active_pattern_id, pinned_pattern_ids, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         user.id,
         user.username,
@@ -507,6 +536,7 @@ export async function createUser(user: UserRecord): Promise<void> {
         user.resetTokenHash ?? null,
         user.resetTokenExpiresAt ?? null,
         user.lastActivePatternId ?? null,
+        JSON.stringify(user.pinnedPatternIds ?? []),
         user.createdAt,
       ]
     );
@@ -561,6 +591,18 @@ export async function setUserLastActivePattern(userId: string, patternId: string
     ]);
   } catch (err) {
     wrapDbError(err, 'setUserLastActivePattern');
+  }
+}
+
+export async function setUserPinnedPatterns(userId: string, pinnedPatternIds: string[]): Promise<void> {
+  try {
+    const db = await getPool();
+    await db.execute(`UPDATE users SET pinned_pattern_ids = ? WHERE id = ?`, [
+      JSON.stringify(pinnedPatternIds),
+      userId,
+    ]);
+  } catch (err) {
+    wrapDbError(err, 'setUserPinnedPatterns');
   }
 }
 
@@ -799,6 +841,7 @@ export async function listAccessiblePatternsForUser(userId: string): Promise<Acc
         p.source_type,
         p.mime_type,
         p.page_count,
+        p.thumbnail_data_url,
         p.is_sample,
         p.created_at,
         p.updated_at,
@@ -867,6 +910,10 @@ export async function listAccessiblePatternsForUser(userId: string): Promise<Acc
           sourceType: row.source_type === 'pdf' ? 'pdf' : 'image',
           mimeType: String(row.mime_type),
           pageCount: Number(row.page_count ?? 1),
+          thumbnailDataUrl:
+            typeof row.thumbnail_data_url === 'string' && row.thumbnail_data_url.length > 0
+              ? row.thumbnail_data_url
+              : null,
           sharedWithUserIds: shareIdsByPattern.get(pid) ?? [],
           isSample: Boolean(row.is_sample),
           createdAt: Number(row.created_at),
@@ -899,6 +946,7 @@ export async function getAccessiblePatternForUser(
         p.source_type,
         p.mime_type,
         p.page_count,
+        p.thumbnail_data_url,
         p.is_sample,
         p.created_at,
         p.updated_at,
@@ -934,6 +982,10 @@ export async function getAccessiblePatternForUser(
         sourceType: row.source_type === 'pdf' ? 'pdf' : 'image',
         mimeType: String(row.mime_type),
         pageCount: Number(row.page_count ?? 1),
+        thumbnailDataUrl:
+          typeof row.thumbnail_data_url === 'string' && row.thumbnail_data_url.length > 0
+            ? row.thumbnail_data_url
+            : null,
         sharedWithUserIds: shareRows.map((r) => String(r.user_id)),
         isSample: Boolean(row.is_sample),
         createdAt: Number(row.created_at),
@@ -976,6 +1028,10 @@ export async function getPatternMetaById(patternId: string): Promise<PatternMeta
       sourceType: row.source_type === 'pdf' ? 'pdf' : 'image',
       mimeType: String(row.mime_type),
       pageCount: Number(row.page_count ?? 1),
+      thumbnailDataUrl:
+        typeof row.thumbnail_data_url === 'string' && row.thumbnail_data_url.length > 0
+          ? row.thumbnail_data_url
+          : null,
       sharedWithUserIds: shareRows.map((r) => String(r.user_id)),
       isSample: Boolean(row.is_sample),
       createdAt: Number(row.created_at),
@@ -998,8 +1054,8 @@ export async function createPatternWithState(
       await conn.beginTransaction();
       await conn.execute(
         `INSERT INTO patterns (
-          id, owner_id, name, source_type, mime_type, page_count, is_sample, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          id, owner_id, name, source_type, mime_type, page_count, thumbnail_data_url, is_sample, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           meta.id,
           meta.ownerId,
@@ -1007,6 +1063,7 @@ export async function createPatternWithState(
           meta.sourceType,
           meta.mimeType,
           meta.pageCount,
+          meta.thumbnailDataUrl ?? null,
           meta.isSample ? 1 : 0,
           meta.createdAt,
           meta.updatedAt,
@@ -1158,6 +1215,22 @@ export async function updatePatternMetadata(
     }
   } catch (err) {
     wrapDbError(err, 'updatePatternMetadata');
+  }
+}
+
+export async function updatePatternThumbnail(
+  patternId: string,
+  thumbnailDataUrl: string | null,
+  updatedAt: number
+): Promise<void> {
+  try {
+    const db = await getPool();
+    await db.execute(
+      `UPDATE patterns SET thumbnail_data_url = ?, updated_at = ? WHERE id = ?`,
+      [thumbnailDataUrl, updatedAt, patternId]
+    );
+  } catch (err) {
+    wrapDbError(err, 'updatePatternThumbnail');
   }
 }
 

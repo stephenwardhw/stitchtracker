@@ -44,6 +44,11 @@ const TUTORIAL_STEPS: TutorialStep[] = [
           'Click Create Grid in the top bar (or Create Grid Pattern in Saved Patterns) to set grid rows and columns, upload knitting images or choose stitch symbols, click or drag across cells to populate them, overwrite cells anytime, save to your workspace, or export directly as a PDF.',
       },
       {
+        heading: 'Thumbnails & Quick-Switch Toolbar',
+        detail:
+          'Open Saved Patterns to upload a custom thumbnail image for any pattern and toggle Add to Toolbar on your active projects. Pinned patterns appear along the top Quick-Switch Bar with their thumbnail (or a clean placeholder icon) for instant one-click switching.',
+      },
+      {
         heading: 'Zoom, Navigate Pages & Lock Cursors',
         detail:
           'Use the canvas toolbar to zoom in or out, page through multi-page PDFs, and toggle the Lock button whenever you want to keep cursor lines safely in place while knitting.',

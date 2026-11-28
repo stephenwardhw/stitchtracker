@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS `users` (
   `reset_token_hash` VARCHAR(128) NULL,
   `reset_token_expires_at` BIGINT NULL,
   `last_active_pattern_id` VARCHAR(80) NULL,
+  `pinned_pattern_ids` JSON NULL,
   `created_at` BIGINT NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -24,6 +25,7 @@ CREATE TABLE IF NOT EXISTS `patterns` (
   `source_type` ENUM('pdf', 'image') NOT NULL,
   `mime_type` VARCHAR(128) NOT NULL,
   `page_count` INT NOT NULL DEFAULT 1,
+  `thumbnail_data_url` MEDIUMTEXT NULL,
   `is_sample` TINYINT(1) NOT NULL DEFAULT 0,
   `created_at` BIGINT NOT NULL,
   `updated_at` BIGINT NOT NULL,

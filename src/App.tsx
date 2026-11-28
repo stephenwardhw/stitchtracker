@@ -26,6 +26,7 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { PatternCanvas } from './components/PatternCanvas';
 import { ProjectLibraryModal } from './components/ProjectLibraryModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { QuickSwitchToolbar } from './components/QuickSwitchToolbar';
 import { TutorialModal } from './components/TutorialModal';
 import { useAutoSavePattern } from './hooks/useAutoSavePattern';
 import {
@@ -45,7 +46,9 @@ import {
   logoutAccount,
   ServerPatternSummary,
   setActivePatternOnServer,
+  setPinnedPatternsOnServer,
   updatePatternMetaOnServer,
+  updatePatternThumbnailOnServer,
   uploadPatternToServer,
 } from './utils/api';
 import { getFormattedBuildInfo } from './utils/buildInfo';
@@ -56,9 +59,11 @@ import {
   cacheProjectForUser,
   getCachedProjectsForUser,
   getStoredActiveProjectId,
+  getStoredPinnedPatternIds,
   getStoredTheme,
   removeCachedProjectForUser,
   setStoredActiveProjectId,
+  setStoredPinnedPatternIds,
   setStoredTheme,
 } from './utils/storage';
 
@@ -112,6 +117,10 @@ function mergeSummaryWithCache(
     cursor: normalizeCursor(useCachedState ? cached.cursor : summary.cursor),
     counters: normalizeCounters(useCachedState ? cached.counters : summary.counters),
     notes: useCachedState ? cached.notes : summary.notes,
+    thumbnailDataUrl:
+      summary.thumbnailDataUrl !== undefined
+        ? summary.thumbnailDataUrl
+        : cached?.thumbnailDataUrl ?? null,
     updatedAt: useCachedState ? cached.updatedAt : summary.updatedAt,
     isSample: summary.isSample,
     isOwner: summary.isOwner,
@@ -127,6 +136,7 @@ export default function App() {
   const [routePath, setRoutePath] = useState<string>(() => window.location.pathname);
   const [projects, setProjects] = useState<PatternProject[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string>('');
+  const [pinnedPatternIds, setPinnedPatternIds] = useState<string[]>([]);
   const [isInitializing, setIsInitializing] = useState(true);
   const [isLoadingFile, setIsLoadingFile] = useState(false);
   const [dirtyRevision, setDirtyRevision] = useState(0);
@@ -234,9 +244,14 @@ export default function App() {
 
         let mergedProjects: PatternProject[] = [];
         let preferredId: string | null = null;
+        let nextPinnedIds: string[] = [];
 
         try {
-          const { patterns, lastActivePatternId } = await fetchServerPatterns();
+          const {
+            patterns,
+            lastActivePatternId,
+            pinnedPatternIds: serverPinnedIds,
+          } = await fetchServerPatterns();
           if (patterns.length === 0) {
             const sampleBuf = await generateSampleChartBuffer();
             const now = Date.now();
@@ -277,6 +292,7 @@ export default function App() {
             await cacheProjectForUser(user.id, sampleProj);
             mergedProjects = [sampleProj];
             preferredId = sampleProj.id;
+            nextPinnedIds = [];
           } else {
             mergedProjects = patterns.map((summary) =>
               mergeSummaryWithCache(summary, cachedMap.get(summary.id))
@@ -287,6 +303,9 @@ export default function App() {
               }
             }
             preferredId = lastActivePatternId || getStoredActiveProjectId(user.id);
+            const mergedIds = new Set(mergedProjects.map((p) => p.id));
+            nextPinnedIds = (serverPinnedIds || []).filter((id) => mergedIds.has(id));
+            setStoredPinnedPatternIds(user.id, nextPinnedIds);
           }
           markSynced();
         } catch {
@@ -294,6 +313,8 @@ export default function App() {
           if (cachedList.length > 0) {
             mergedProjects = cachedList;
             preferredId = getStoredActiveProjectId(user.id);
+            const mergedIds = new Set(mergedProjects.map((p) => p.id));
+            nextPinnedIds = getStoredPinnedPatternIds(user.id).filter((id) => mergedIds.has(id));
             markOffline();
           } else {
             throw new Error('Could not reach server to load your patterns.');
@@ -303,6 +324,7 @@ export default function App() {
         const chosen =
           mergedProjects.find((p) => p.id === preferredId) || mergedProjects[0] || null;
         setProjects(mergedProjects);
+        setPinnedPatternIds(nextPinnedIds);
         if (chosen) {
           setActiveProjectId(chosen.id);
           setStoredActiveProjectId(user.id, chosen.id);
@@ -354,7 +376,7 @@ export default function App() {
     const handleVisibility = () => {
       if (document.visibilityState === 'visible' && currentUserRef.current && !hasUnsavedChanges()) {
         fetchServerPatterns()
-          .then(({ patterns }) => {
+          .then(({ patterns, pinnedPatternIds: serverPinnedIds }) => {
             setProjects((prev) => {
               const prevMap = new Map(prev.map((p) => [p.id, p]));
               return patterns.map((summary) => {
@@ -363,12 +385,21 @@ export default function App() {
                   return {
                     ...existing,
                     name: summary.name,
+                    thumbnailDataUrl: summary.thumbnailDataUrl ?? null,
                     sharedWithUsernames: summary.sharedWithUsernames,
                   };
                 }
                 return mergeSummaryWithCache(summary, existing);
               });
             });
+            if (Array.isArray(serverPinnedIds)) {
+              const accessibleIds = new Set(patterns.map((p) => p.id));
+              const validPinned = serverPinnedIds.filter((id) => accessibleIds.has(id));
+              setPinnedPatternIds(validPinned);
+              if (currentUserRef.current) {
+                setStoredPinnedPatternIds(currentUserRef.current.id, validPinned);
+              }
+            }
             markSynced();
           })
           .catch(() => {});
@@ -534,6 +565,13 @@ export default function App() {
     if (!user) return;
     await deletePatternOnServer(id);
     await removeCachedProjectForUser(user.id, id);
+    setPinnedPatternIds((prev) => {
+      if (!prev.includes(id)) return prev;
+      const next = prev.filter((pid) => pid !== id);
+      setStoredPinnedPatternIds(user.id, next);
+      setPinnedPatternsOnServer(next).catch(() => {});
+      return next;
+    });
     setProjects((prev) => {
       const remaining = prev.filter((p) => p.id !== id);
       if (id === activeProjectId && remaining.length > 0) {
@@ -572,12 +610,53 @@ export default function App() {
     );
   };
 
+  const handleUpdateThumbnail = async (id: string, thumbnailDataUrl: string | null) => {
+    const user = currentUserRef.current;
+    if (!user) return;
+    const res = await updatePatternThumbnailOnServer(id, thumbnailDataUrl);
+    setProjects((prev) =>
+      prev.map((p) => {
+        if (p.id !== id) return p;
+        const updated = {
+          ...p,
+          thumbnailDataUrl: res.thumbnailDataUrl,
+          updatedAt: res.updatedAt,
+        };
+        cacheProjectForUser(user.id, updated).catch(() => {});
+        return updated;
+      })
+    );
+    showToast(thumbnailDataUrl ? 'Pattern thumbnail updated.' : 'Pattern thumbnail removed.');
+  };
+
+  const handleSetPinnedPatterns = useCallback((nextIds: string[]) => {
+    const user = currentUserRef.current;
+    if (!user) return;
+    const uniqueIds = Array.from(new Set(nextIds));
+    setPinnedPatternIds(uniqueIds);
+    setStoredPinnedPatternIds(user.id, uniqueIds);
+    setPinnedPatternsOnServer(uniqueIds).catch(() => {
+      showToast('Saved quick-switch bar locally; server sync will retry.', 'error');
+    });
+  }, [showToast]);
+
+  const handleTogglePinPattern = useCallback(
+    (id: string) => {
+      const next = pinnedPatternIds.includes(id)
+        ? pinnedPatternIds.filter((pid) => pid !== id)
+        : [...pinnedPatternIds, id];
+      handleSetPinnedPatterns(next);
+    },
+    [handleSetPinnedPatterns, pinnedPatternIds]
+  );
+
   const handleLogout = async () => {
     await syncPendingNow();
     await logoutAccount();
     setCurrentUser(null);
     setProjects([]);
     setActiveProjectId('');
+    setPinnedPatternIds([]);
     setActiveNoteId(null);
     setIsCalibratingBox(false);
     setIsAccountOpen(false);
@@ -990,6 +1069,16 @@ export default function App() {
         </div>
       </header>
 
+      {/* Top Quick-Switch Pattern Thumbnail Toolbar */}
+      <QuickSwitchToolbar
+        pinnedProjects={pinnedPatternIds
+          .map((id) => projects.find((p) => p.id === id))
+          .filter((p): p is PatternProject => Boolean(p))}
+        activeProjectId={activeProject.id}
+        onSelectProject={handleSelectProject}
+        onOpenLibrary={() => setIsLibraryOpen(true)}
+      />
+
       {/* Main Split Workspace — desktop split kept down to 400px viewport width */}
       <main className="flex-1 flex flex-col min-[400px]:flex-row min-h-0 overflow-hidden">
         {/* Pattern Document Stage */}
@@ -1301,6 +1390,7 @@ export default function App() {
         currentUser={currentUser}
         projects={projects}
         activeProjectId={activeProject.id}
+        pinnedPatternIds={pinnedPatternIds}
         onClose={() => setIsLibraryOpen(false)}
         onSelectProject={handleSelectProject}
         onUploadFile={handleUploadFile}
@@ -1311,6 +1401,9 @@ export default function App() {
         onDeleteProject={handleDeleteProject}
         onRenameProject={handleRenameProject}
         onUpdateSharing={handleUpdateSharing}
+        onUpdateThumbnail={handleUpdateThumbnail}
+        onTogglePinPattern={handleTogglePinPattern}
+        onSetPinnedPatterns={handleSetPinnedPatterns}
         onOpenAccount={() => setIsAccountOpen(true)}
         onOpenAdmin={() => void navigateTo('/admin')}
         onLogout={handleLogout}

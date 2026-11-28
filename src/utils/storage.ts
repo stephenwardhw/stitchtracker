@@ -85,6 +85,27 @@ export function setStoredActiveProjectId(userId: string, id: string): void {
   }
 }
 
+export function getStoredPinnedPatternIds(userId: string): string[] {
+  try {
+    const raw = localStorage.getItem(`rowline_pinned_patterns_${userId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((id): id is string => typeof id === 'string' && id.length > 0)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function setStoredPinnedPatternIds(userId: string, ids: string[]): void {
+  try {
+    localStorage.setItem(`rowline_pinned_patterns_${userId}`, JSON.stringify(ids));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export function getStoredTheme(): 'light' | 'dark' {
   try {
     const saved = localStorage.getItem(THEME_KEY);

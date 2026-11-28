@@ -35,7 +35,9 @@ import {
   saveUserPatternState,
   saveUserResetToken,
   setUserLastActivePattern,
+  setUserPinnedPatterns,
   updatePatternMetadata,
+  updatePatternThumbnail,
   updateUserPasswordAndBumpVersion,
   type PatternMetadataRecord,
   type UserPatternStateRecord,
@@ -47,6 +49,7 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 const SESSION_COOKIE = 'rowline_session';
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB
+const MAX_THUMBNAIL_BYTES = 350 * 1024; // 350 KB
 const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 
 const DEFAULT_CURSOR: CursorState = {
@@ -366,6 +369,26 @@ function defaultStateForUser(
   };
 }
 
+function sanitizeThumbnailDataUrl(raw: unknown): { ok: true; value: string | null } | { ok: false; error: string } {
+  if (raw === null || raw === undefined || raw === '') {
+    return { ok: true, value: null };
+  }
+  if (typeof raw !== 'string') {
+    return { ok: false, error: 'Thumbnail must be an image data URL.' };
+  }
+  const match = /^data:image\/(png|jpeg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$/i.exec(raw.trim());
+  if (!match) {
+    return { ok: false, error: 'Thumbnail must be a valid PNG, JPEG, WebP, or GIF image.' };
+  }
+  const subtype = match[1].toLowerCase();
+  const cleanB64 = match[2].replace(/\s+/g, '');
+  const buf = Buffer.from(cleanB64, 'base64');
+  if (buf.length === 0 || buf.length > MAX_THUMBNAIL_BYTES) {
+    return { ok: false, error: 'Thumbnail image must be smaller than 350 KB.' };
+  }
+  return { ok: true, value: `data:image/${subtype};base64,${buf.toString('base64')}` };
+}
+
 function publicUser(user: UserRecord) {
   return {
     id: user.id,
@@ -373,6 +396,7 @@ function publicUser(user: UserRecord) {
     displayName: user.displayName,
     role: user.role,
     lastActivePatternId: user.lastActivePatternId,
+    pinnedPatternIds: user.pinnedPatternIds ?? [],
     createdAt: user.createdAt,
   };
 }
@@ -914,6 +938,33 @@ async function createApp() {
     })
   );
 
+  // Save user's pinned patterns for the top quick-switch toolbar
+  app.put(
+    '/api/auth/pinned-patterns',
+    requireAuth,
+    asyncRoute(async (req: AuthedRequest, res) => {
+      const currentUser = req.authUser!;
+      if (!Array.isArray(req.body?.patternIds)) {
+        res.status(400).json({ error: 'patternIds must be an array.' });
+        return;
+      }
+      const accessible = await listAccessiblePatternsForUser(currentUser.id);
+      const accessibleSet = new Set(accessible.map((r) => r.pattern.id));
+      const seen = new Set<string>();
+      const validIds: string[] = [];
+      for (const rawId of req.body.patternIds.slice(0, 50)) {
+        if (typeof rawId !== 'string') continue;
+        const cleanId = rawId.trim();
+        if (!cleanId || seen.has(cleanId) || !accessibleSet.has(cleanId)) continue;
+        seen.add(cleanId);
+        validIds.push(cleanId);
+      }
+
+      await setUserPinnedPatterns(currentUser.id, validIds);
+      res.json({ ok: true, pinnedPatternIds: validIds });
+    })
+  );
+
   // List patterns accessible by current user along with their own saved per-pattern state
   app.get(
     '/api/patterns',
@@ -936,6 +987,7 @@ async function createApp() {
             sourceType: p.sourceType,
             mimeType: p.mimeType,
             pageCount: p.pageCount,
+            thumbnailDataUrl: p.thumbnailDataUrl || null,
             isOwner: p.ownerId === currentUser.id,
             ownerUsername,
             sharedWithUsernames,
@@ -949,9 +1001,15 @@ async function createApp() {
         })
         .sort((a, b) => b.updatedAt - a.updatedAt);
 
+      const accessibleSet = new Set(patterns.map((p) => p.id));
+      const pinnedPatternIds = (currentUser.pinnedPatternIds ?? []).filter((id) =>
+        accessibleSet.has(id)
+      );
+
       res.json({
         patterns,
         lastActivePatternId: currentUser.lastActivePatternId || null,
+        pinnedPatternIds,
       });
     })
   );
@@ -1005,6 +1063,12 @@ async function createApp() {
       const now = Date.now();
       const pageCount = Math.round(clampNum(req.body?.pageCount, 1, 2000, 1));
 
+      const thumbCheck = sanitizeThumbnailDataUrl(req.body?.thumbnailDataUrl);
+      if (!thumbCheck.ok) {
+        res.status(400).json({ error: thumbCheck.error });
+        return;
+      }
+
       const meta: PatternMetadataRecord = {
         id: patternId,
         ownerId: currentUser.id,
@@ -1012,6 +1076,7 @@ async function createApp() {
         sourceType,
         mimeType: safeMimeType,
         pageCount,
+        thumbnailDataUrl: thumbCheck.value,
         sharedWithUserIds: [],
         isSample: Boolean(req.body?.isSample),
         createdAt: now,
@@ -1046,6 +1111,7 @@ async function createApp() {
           sourceType: meta.sourceType,
           mimeType: meta.mimeType,
           pageCount: meta.pageCount,
+          thumbnailDataUrl: meta.thumbnailDataUrl || null,
           isOwner: true,
           ownerUsername: currentUser.username,
           sharedWithUsernames: [],
@@ -1182,6 +1248,57 @@ async function createApp() {
         sharedWithUsernames,
         updatedAt: now,
       });
+    })
+  );
+
+  // Set or clear custom pattern thumbnail image (owner only)
+  app.put(
+    '/api/patterns/:id/thumbnail',
+    requireAuth,
+    asyncRoute(async (req: AuthedRequest, res) => {
+      const currentUser = req.authUser!;
+      const patternId = String(req.params.id || '');
+      const pattern = await getPatternMetaById(patternId);
+      if (!pattern) {
+        res.status(404).json({ error: 'Pattern not found' });
+        return;
+      }
+      if (pattern.ownerId !== currentUser.id) {
+        res.status(403).json({ error: 'Only the pattern owner can update the thumbnail.' });
+        return;
+      }
+
+      const check = sanitizeThumbnailDataUrl(req.body?.thumbnailDataUrl);
+      if (!check.ok) {
+        res.status(400).json({ error: check.error });
+        return;
+      }
+
+      const now = Date.now();
+      await updatePatternThumbnail(patternId, check.value, now);
+      res.json({ ok: true, thumbnailDataUrl: check.value, updatedAt: now });
+    })
+  );
+
+  app.delete(
+    '/api/patterns/:id/thumbnail',
+    requireAuth,
+    asyncRoute(async (req: AuthedRequest, res) => {
+      const currentUser = req.authUser!;
+      const patternId = String(req.params.id || '');
+      const pattern = await getPatternMetaById(patternId);
+      if (!pattern) {
+        res.status(404).json({ error: 'Pattern not found' });
+        return;
+      }
+      if (pattern.ownerId !== currentUser.id) {
+        res.status(403).json({ error: 'Only the pattern owner can remove the thumbnail.' });
+        return;
+      }
+
+      const now = Date.now();
+      await updatePatternThumbnail(patternId, null, now);
+      res.json({ ok: true, thumbnailDataUrl: null, updatedAt: now });
     })
   );
 
