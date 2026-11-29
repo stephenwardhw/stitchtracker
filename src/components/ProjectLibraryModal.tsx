@@ -12,6 +12,7 @@ import {
   LogOut,
   Pencil,
   Plus,
+  Scissors,
   Search,
   Share2,
   ShieldCheck,
@@ -39,7 +40,7 @@ interface ProjectLibraryModalProps {
   onUploadFile: (file: File) => Promise<void>;
   onOpenGridBuilder: () => void;
   onEditGridPattern: (id: string) => Promise<void>;
-  onOpenCropForProject: (id: string, mode: 'display' | 'thumbnail') => Promise<void>;
+  onOpenCropForProject: (id: string, mode: 'display' | 'thumbnail' | 'capture') => Promise<void>;
   onDeleteProject: (id: string) => Promise<void>;
   onRenameProject: (id: string, newName: string) => Promise<void>;
   onTogglePublic: (id: string, nextIsPublic: boolean) => Promise<void>;
@@ -546,31 +547,52 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
                         </button>
 
                         {(p.sourceType === 'image' || p.sourceType === 'pdf') && (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              setUploadError(null);
-                              try {
-                                await onOpenCropForProject(p.id, 'display');
-                              } catch (err) {
-                                setUploadError(
-                                  err instanceof Error ? err.message : 'Unable to open crop editor.'
-                                );
-                              }
-                            }}
-                            className="min-h-[32px] px-2 inline-flex items-center gap-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
-                          >
-                            <Crop className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>
-                              {p.sourceType === 'pdf'
-                                ? p.cursor.pageCrops && Object.keys(p.cursor.pageCrops).length > 0
-                                  ? 'Edit Page Crops'
-                                  : 'Crop Pages'
-                                : p.cursor.imageCrop
-                                ? 'Edit Crop'
-                                : 'Crop Borders'}
-                            </span>
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                setUploadError(null);
+                                try {
+                                  await onOpenCropForProject(p.id, 'display');
+                                } catch (err) {
+                                  setUploadError(
+                                    err instanceof Error ? err.message : 'Unable to open crop editor.'
+                                  );
+                                }
+                              }}
+                              className="min-h-[32px] px-2 inline-flex items-center gap-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                              <Crop className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>
+                                {p.sourceType === 'pdf'
+                                  ? p.cursor.pageCrops && Object.keys(p.cursor.pageCrops).length > 0
+                                    ? 'Edit Page Crops'
+                                    : 'Crop Pages'
+                                  : p.cursor.imageCrop
+                                  ? 'Edit Crop'
+                                  : 'Crop Borders'}
+                              </span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                setUploadError(null);
+                                try {
+                                  await onOpenCropForProject(p.id, 'capture');
+                                } catch (err) {
+                                  setUploadError(
+                                    err instanceof Error ? err.message : 'Unable to open capture editor.'
+                                  );
+                                }
+                              }}
+                              title="Capture a region from this pattern as a new pattern entry"
+                              className="min-h-[32px] px-2 inline-flex items-center gap-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                              <Scissors className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Capture Clip</span>
+                            </button>
+                          </>
                         )}
 
                         {isOwner && (

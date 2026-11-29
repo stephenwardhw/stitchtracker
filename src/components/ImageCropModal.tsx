@@ -4,20 +4,35 @@ import {
   ChevronLeft,
   ChevronRight,
   Crop,
+  Globe,
   Image as ImageIcon,
+  Lock,
   Maximize2,
   MoveHorizontal,
   RotateCcw,
   Ruler,
+  Scissors,
   Square,
   X,
 } from 'lucide-react';
 import type { ImageCropRect, PatternSourceType } from '../types/pattern';
 import { renderPdfPageToPngBuffer } from '../utils/pdfRender';
-import { cropImageBufferToBlobUrl, cropImageBufferToThumbnailDataUrl } from '../utils/thumbnail';
+import {
+  cropImageBufferToBlobUrl,
+  cropImageBufferToPngBytes,
+  cropImageBufferToThumbnailDataUrl,
+} from '../utils/thumbnail';
 
-export type ImageCropMode = 'display' | 'thumbnail';
+export type ImageCropMode = 'display' | 'thumbnail' | 'capture';
 type DisplayTool = 'crop' | 'straighten';
+
+export interface CapturePatternPayload {
+  name: string;
+  fileData: ArrayBuffer;
+  thumbnailDataUrl: string | null;
+  isPublic: boolean;
+  openAfterCreate: boolean;
+}
 
 interface ImageCropModalProps {
   isOpen: boolean;
@@ -38,6 +53,7 @@ interface ImageCropModalProps {
     viewedPage: number
   ) => Promise<void> | void;
   onSaveThumbnail: (thumbnailDataUrl: string) => Promise<void>;
+  onCreatePatternFromCapture?: (payload: CapturePatternPayload) => Promise<void>;
 }
 
 type DragHandle =
@@ -107,6 +123,19 @@ function computeCenteredSquareRect(natW: number, natH: number, ratio = 0.65): Im
   };
 }
 
+const DEFAULT_CAPTURE_RECT: ImageCropRect = {
+  xPercent: 15,
+  yPercent: 15,
+  widthPercent: 70,
+  heightPercent: 70,
+  rotationDeg: 0,
+};
+
+function buildDefaultCaptureName(patternName: string, sourceType: PatternSourceType, page: number): string {
+  const base = (patternName || 'Pattern').trim();
+  return sourceType === 'pdf' ? `${base} (Page ${page} Clip)` : `${base} (Clip)`;
+}
+
 export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   isOpen,
   patternName,
@@ -123,6 +152,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   onApplyDisplayCrop,
   onApplyPdfPageCrops,
   onSaveThumbnail,
+  onCreatePatternFromCapture,
 }) => {
   const [mode, setMode] = useState<ImageCropMode>(initialMode);
   const [displayTool, setDisplayTool] = useState<DisplayTool>('crop');
@@ -135,6 +165,11 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   const [sourceUrl, setSourceUrl] = useState<string | null>(null);
   const [natSize, setNatSize] = useState<{ width: number; height: number } | null>(null);
   const [displayRect, setDisplayRect] = useState<ImageCropRect>(FULL_RECT);
+  const [captureRect, setCaptureRect] = useState<ImageCropRect>(DEFAULT_CAPTURE_RECT);
+  const [captureName, setCaptureName] = useState('');
+  const [captureIsPublic, setCaptureIsPublic] = useState(false);
+  const [captureUseThumbnail, setCaptureUseThumbnail] = useState(true);
+  const [captureOpenImmediately, setCaptureOpenImmediately] = useState(true);
   const [thumbRect, setThumbRect] = useState<ImageCropRect>({
     xPercent: 20,
     yPercent: 20,
@@ -152,11 +187,14 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   const dragSessionRef = useRef<DragSession | null>(null);
   const horizonOriginRef = useRef<{ xPct: number; yPct: number } | null>(null);
   const thumbInitializedRef = useRef(false);
+  const captureNameEditedRef = useRef(false);
   const pdfPageCacheRef = useRef<Map<number, { buffer: ArrayBuffer; pageCount: number }>>(new Map());
   const activeSourceUrlRef = useRef<string | null>(null);
   const wasOpenRef = useRef(false);
 
-  const rotationDeg = displayRect.rotationDeg ?? 0;
+  const supportsStraighten = mode === 'display' || mode === 'capture';
+  const rotationDeg =
+    mode === 'capture' ? captureRect.rotationDeg ?? 0 : displayRect.rotationDeg ?? 0;
 
   useEffect(() => {
     if (!isOpen) {
@@ -179,22 +217,37 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
       }
     }
 
-    setMode(canSaveThumbnail ? initialMode : 'display');
+    const resolvedInitialMode: ImageCropMode =
+      initialMode === 'thumbnail' && !canSaveThumbnail
+        ? 'display'
+        : initialMode === 'capture' && !onCreatePatternFromCapture
+        ? 'display'
+        : initialMode;
+
+    setMode(resolvedInitialMode);
     setDisplayTool('crop');
     setSelectedPage(startPage);
     setDetectedPageCount(Math.max(1, pageCount || 1));
     setDraftPageCrops(initialMap);
 
-    if (sourceType === 'pdf') {
-      const pageCrop = initialMap[String(startPage)];
-      setDisplayRect(pageCrop ? { ...pageCrop } : { ...FULL_RECT });
-    } else {
-      setDisplayRect(
-        initialDisplayCrop
-          ? { ...initialDisplayCrop, rotationDeg: initialDisplayCrop.rotationDeg ?? 0 }
-          : { ...FULL_RECT }
-      );
-    }
+    const activeExistingCrop =
+      sourceType === 'pdf' ? initialMap[String(startPage)] : initialDisplayCrop;
+
+    setDisplayRect(
+      activeExistingCrop
+        ? { ...activeExistingCrop, rotationDeg: activeExistingCrop.rotationDeg ?? 0 }
+        : { ...FULL_RECT }
+    );
+    setCaptureRect(
+      activeExistingCrop && !isEssentiallyFullRect(activeExistingCrop)
+        ? { ...activeExistingCrop, rotationDeg: activeExistingCrop.rotationDeg ?? 0 }
+        : { ...DEFAULT_CAPTURE_RECT }
+    );
+    setCaptureName(buildDefaultCaptureName(patternName, sourceType, startPage));
+    captureNameEditedRef.current = false;
+    setCaptureIsPublic(false);
+    setCaptureUseThumbnail(true);
+    setCaptureOpenImmediately(true);
 
     setHorizonDraft(null);
     setAlsoUpdateThumbnail(false);
@@ -203,6 +256,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     thumbInitializedRef.current = false;
   }, [
     isOpen,
+    patternName,
     sourceType,
     initialMode,
     initialDisplayCrop,
@@ -210,6 +264,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     initialPage,
     pageCount,
     canSaveThumbnail,
+    onCreatePatternFromCapture,
   ]);
 
   // Resolve the active PNG/image buffer for either the uploaded image or the selected PDF page
@@ -278,7 +333,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
       return;
     }
 
-    const activeRot = mode === 'display' ? rotationDeg : 0;
+    const activeRot = supportsStraighten ? rotationDeg : 0;
     let cancelled = false;
 
     if (Math.abs(activeRot) < 0.05) {
@@ -318,7 +373,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, activeBuffer, activeMime, mode, rotationDeg, replaceSourceUrl]);
+  }, [isOpen, activeBuffer, activeMime, supportsStraighten, rotationDeg, replaceSourceUrl]);
 
   useEffect(() => {
     return () => {
@@ -371,8 +426,10 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen, isSaving, onClose]);
 
-  const activeRect = mode === 'thumbnail' ? thumbRect : displayRect;
-  const setActiveRect = mode === 'thumbnail' ? setThumbRect : setDisplayRect;
+  const activeRect =
+    mode === 'thumbnail' ? thumbRect : mode === 'capture' ? captureRect : displayRect;
+  const setActiveRect =
+    mode === 'thumbnail' ? setThumbRect : mode === 'capture' ? setCaptureRect : setDisplayRect;
 
   const pixelSummary = useMemo(() => {
     if (!natSize) return null;
@@ -625,7 +682,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     wrap.setPointerCapture(e.pointerId);
     const originPct = getPointerPct(e.clientX, e.clientY);
 
-    if (mode === 'display' && displayTool === 'straighten') {
+    if (supportsStraighten && displayTool === 'straighten') {
       horizonOriginRef.current = { xPct: originPct.x, yPct: originPct.y };
       setHorizonDraft({
         startPct: originPct,
@@ -646,7 +703,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   };
 
   const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (mode === 'display' && displayTool === 'straighten' && horizonOriginRef.current) {
+    if (supportsStraighten && displayTool === 'straighten' && horizonOriginRef.current) {
       const origin = { x: horizonOriginRef.current.xPct, y: horizonOriginRef.current.yPct };
       const curPct = getPointerPct(e.clientX, e.clientY);
       const { angleDeg, lengthPx } = computeHorizonMeasure(origin, curPct);
@@ -688,14 +745,14 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
               session.drawOriginPct,
               curPct
             ),
-            rotationDeg: displayRect.rotationDeg ?? 0,
+            rotationDeg: rotationDeg,
           };
 
     setActiveRect(nextRect);
   };
 
   const finishDrag = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (mode === 'display' && displayTool === 'straighten' && horizonOriginRef.current) {
+    if (supportsStraighten && displayTool === 'straighten' && horizonOriginRef.current) {
       const origin = { x: horizonOriginRef.current.xPct, y: horizonOriginRef.current.yPct };
       horizonOriginRef.current = null;
       const curPct = getPointerPct(e.clientX, e.clientY);
@@ -707,13 +764,18 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
         // ignore
       }
       if (lengthPx >= 12) {
-        setDisplayRect((prev) => {
+        const applyAngle = (prev: ImageCropRect): ImageCropRect => {
           const nextRot = clamp(round2((prev.rotationDeg ?? 0) - angleDeg), -45, 45);
           return {
             ...prev,
             rotationDeg: Math.abs(nextRot) < 0.05 ? 0 : nextRot,
           };
-        });
+        };
+        if (mode === 'capture') {
+          setCaptureRect(applyAngle);
+        } else {
+          setDisplayRect(applyAngle);
+        }
         setDisplayTool('crop');
       }
       return;
@@ -749,6 +811,9 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     setDisplayRect(
       nextRect ? { ...nextRect, rotationDeg: nextRect.rotationDeg ?? 0 } : { ...FULL_RECT }
     );
+    if (!captureNameEditedRef.current) {
+      setCaptureName(buildDefaultCaptureName(patternName, sourceType, clamped));
+    }
     setHorizonDraft(null);
     setNatSize(null);
     thumbInitializedRef.current = false;
@@ -757,6 +822,37 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
 
   const handleConfirm = async () => {
     if (isSaving || !activeBuffer) return;
+    if (mode === 'capture') {
+      const cleanedName = captureName.trim();
+      if (!cleanedName) {
+        setError('Please enter a name for the new pattern.');
+        return;
+      }
+      if (!onCreatePatternFromCapture) return;
+      setIsSaving(true);
+      setError(null);
+      try {
+        const { bytes } = await cropImageBufferToPngBytes(activeBuffer, activeMime, captureRect);
+        const pngBuffer = bytes.slice().buffer;
+        const thumbnailDataUrl = captureUseThumbnail
+          ? await cropImageBufferToThumbnailDataUrl(activeBuffer, activeMime, captureRect, 160)
+          : null;
+        await onCreatePatternFromCapture({
+          name: cleanedName,
+          fileData: pngBuffer,
+          thumbnailDataUrl,
+          isPublic: captureIsPublic,
+          openAfterCreate: captureOpenImmediately,
+        });
+        onClose();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Unable to create pattern from selection.');
+      } finally {
+        setIsSaving(false);
+      }
+      return;
+    }
+
     setIsSaving(true);
     setError(null);
     try {
@@ -804,6 +900,8 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
           return copy;
         });
       }
+    } else if (mode === 'capture') {
+      setCaptureRect({ ...DEFAULT_CAPTURE_RECT });
     } else if (natSize) {
       setThumbRect(computeCenteredSquareRect(natSize.width, natSize.height, 0.6));
     }
@@ -817,9 +915,13 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   const handleSwitchMode = (nextMode: ImageCropMode) => {
     setMode(nextMode);
     setError(null);
-    if (nextMode === 'thumbnail' && natSize && !thumbInitializedRef.current) {
-      thumbInitializedRef.current = true;
-      setThumbRect(computeCenteredSquareRect(natSize.width, natSize.height, 0.6));
+    if (nextMode === 'thumbnail') {
+      setDisplayTool('crop');
+      setHorizonDraft(null);
+      if (natSize && !thumbInitializedRef.current) {
+        thumbInitializedRef.current = true;
+        setThumbRect(computeCenteredSquareRect(natSize.width, natSize.height, 0.6));
+      }
     }
   };
 
@@ -850,6 +952,10 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                   ? sourceType === 'pdf'
                     ? `Crop & Straighten PDF Page ${selectedPage}`
                     : 'Crop Pattern Image Borders'
+                  : mode === 'capture'
+                  ? sourceType === 'pdf'
+                    ? `Capture New Pattern from PDF Page ${selectedPage}`
+                    : 'Capture New Pattern from Selection'
                   : sourceType === 'pdf'
                   ? `Select Thumbnail from PDF Page ${selectedPage}`
                   : 'Select Pattern Thumbnail'}
@@ -891,6 +997,21 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                 <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>{sourceType === 'pdf' ? 'Crop & Level Page' : 'Crop Pattern Display'}</span>
               </button>
+
+              {onCreatePatternFromCapture && (
+                <button
+                  type="button"
+                  onClick={() => handleSwitchMode('capture')}
+                  className={`px-3 py-1.5 rounded-md font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    mode === 'capture'
+                      ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Scissors className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Capture New Pattern</span>
+                </button>
+              )}
 
               {canSaveThumbnail && (
                 <button
@@ -934,7 +1055,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
               </div>
             )}
 
-            {mode === 'display' && (
+            {supportsStraighten && (
               <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-0.5 text-xs">
                 <button
                   type="button"
@@ -950,7 +1071,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                   }`}
                 >
                   <Crop className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Crop Box</span>
+                  <span>{mode === 'capture' ? 'Capture Box' : 'Crop Box'}</span>
                 </button>
                 <button
                   type="button"
@@ -981,6 +1102,8 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                 ? sourceType === 'pdf'
                   ? 'Reset Page'
                   : 'Reset Full Image'
+                : mode === 'capture'
+                ? 'Reset Box'
                 : 'Center Square'}
             </span>
           </button>
@@ -1012,7 +1135,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                 {/* Selected Crop Frame with Dimmed Outside Scrim */}
                 <div
                   onPointerDown={
-                    mode === 'display' && displayTool === 'straighten'
+                    supportsStraighten && displayTool === 'straighten'
                       ? undefined
                       : (e) => startDrag('move', e)
                   }
@@ -1024,7 +1147,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                     boxShadow: '0 0 0 9999px rgba(15, 23, 42, 0.56)',
                   }}
                   className={`absolute border-2 border-white shadow-sm ${
-                    mode === 'display' && displayTool === 'straighten'
+                    supportsStraighten && displayTool === 'straighten'
                       ? 'pointer-events-none opacity-65'
                       : 'cursor-move'
                   }`}
@@ -1037,7 +1160,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                     <div className="absolute top-2/3 left-0 right-0 border-t border-white/35" />
                   </div>
 
-                  {!(mode === 'display' && displayTool === 'straighten') && (
+                  {!(supportsStraighten && displayTool === 'straighten') && (
                     <>
                       {/* Corner Resize Handles */}
                       <button
@@ -1095,7 +1218,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                 </div>
 
                 {/* Drawn Straighten Horizon Line Overlay */}
-                {mode === 'display' && horizonDraft && (
+                {supportsStraighten && horizonDraft && (
                   <>
                     <svg
                       viewBox="0 0 100 100"
@@ -1157,24 +1280,74 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
             )}
           </div>
 
-          {/* Right Info / Live Thumbnail Preview Sidebar */}
+          {/* Right Info / Capture / Live Thumbnail Preview Sidebar */}
           <aside className="w-full md:w-64 shrink-0 border-t md:border-t-0 md:border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-4 overflow-y-auto">
-            {mode === 'display' ? (
+            {supportsStraighten ? (
               <>
                 <div className="space-y-1.5">
                   <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                    Straighten &amp; Crop
+                    {mode === 'capture' ? 'Capture New Pattern' : 'Straighten & Crop'}
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
                     {displayTool === 'straighten'
                       ? 'Click and drag across any row or border line that should be horizontal. Release to level the chart.'
+                      : mode === 'capture'
+                      ? 'Select a chart or motif section on this page to save it as its own independent pattern entry.'
                       : sourceType === 'pdf'
                       ? 'Drag the frame to trim borders on this page, switch pages above, or use Straighten Line to level scanned pages.'
                       : 'Drag the white frame edges to hide margins, or switch to Straighten Line to level tilted photos.'}
                   </p>
                 </div>
 
-                {sourceType === 'pdf' && (
+                {mode === 'capture' && (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-2.5">
+                    <div>
+                      <label
+                        htmlFor="capture-pattern-name"
+                        className="block text-[11px] font-semibold text-slate-700 dark:text-slate-200 mb-1"
+                      >
+                        New Pattern Name
+                      </label>
+                      <input
+                        id="capture-pattern-name"
+                        type="text"
+                        maxLength={120}
+                        value={captureName}
+                        onChange={(e) => {
+                          captureNameEditedRef.current = true;
+                          setCaptureName(e.target.value);
+                        }}
+                        placeholder="e.g. Cable Motif Chart"
+                        className="w-full h-8 px-2.5 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#0F5C6E]"
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300">
+                        Visibility
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setCaptureIsPublic((v) => !v)}
+                        aria-pressed={captureIsPublic}
+                        className={`inline-flex items-center gap-1 h-7 px-2.5 rounded-lg border text-[11px] font-semibold cursor-pointer ${
+                          captureIsPublic
+                            ? 'border-emerald-600/35 bg-emerald-50 text-emerald-800 dark:border-emerald-400/35 dark:bg-emerald-950/50 dark:text-emerald-300'
+                            : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                        }`}
+                      >
+                        {captureIsPublic ? (
+                          <Globe className="w-3 h-3" aria-hidden="true" />
+                        ) : (
+                          <Lock className="w-3 h-3" aria-hidden="true" />
+                        )}
+                        <span>{captureIsPublic ? 'Public' : 'Private'}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {mode === 'display' && sourceType === 'pdf' && (
                   <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 flex items-center justify-between gap-2 text-[11px]">
                     <span className="font-mono-tabular text-slate-600 dark:text-slate-300">
                       {editedPdfPageCount === 0
@@ -1215,10 +1388,15 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                           const v = parseFloat(e.target.value);
                           if (!Number.isNaN(v)) {
                             const next = clamp(round2(v), -45, 45);
-                            setDisplayRect((prev) => ({
+                            const updateAngle = (prev: ImageCropRect): ImageCropRect => ({
                               ...prev,
                               rotationDeg: Math.abs(next) < 0.05 ? 0 : next,
-                            }));
+                            });
+                            if (mode === 'capture') {
+                              setCaptureRect(updateAngle);
+                            } else {
+                              setDisplayRect(updateAngle);
+                            }
                           }
                         }}
                         className="w-16 h-7 px-1.5 text-right text-xs font-mono-tabular rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#0F5C6E]"
@@ -1234,10 +1412,15 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                     value={clamp(rotationDeg, -25, 25)}
                     onChange={(e) => {
                       const next = round2(parseFloat(e.target.value));
-                      setDisplayRect((prev) => ({
+                      const updateAngle = (prev: ImageCropRect): ImageCropRect => ({
                         ...prev,
                         rotationDeg: Math.abs(next) < 0.05 ? 0 : next,
-                      }));
+                      });
+                      if (mode === 'capture') {
+                        setCaptureRect(updateAngle);
+                      } else {
+                        setDisplayRect(updateAngle);
+                      }
                     }}
                     aria-label="Fine tune straighten angle"
                     className="w-full accent-[#0F5C6E]"
@@ -1254,14 +1437,26 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                           : 'text-[#0F5C6E] dark:text-sky-400'
                       }`}
                     >
-                      {displayTool === 'straighten' ? 'Back to Crop Box' : 'Draw Horizon Line'}
+                      {displayTool === 'straighten'
+                        ? mode === 'capture'
+                          ? 'Back to Capture Box'
+                          : 'Back to Crop Box'
+                        : 'Draw Horizon Line'}
                     </button>
                     {Math.abs(rotationDeg) >= 0.05 && (
                       <button
                         type="button"
-                        onClick={() =>
-                          setDisplayRect((prev) => ({ ...prev, rotationDeg: 0 }))
-                        }
+                        onClick={() => {
+                          const resetAngle = (prev: ImageCropRect): ImageCropRect => ({
+                            ...prev,
+                            rotationDeg: 0,
+                          });
+                          if (mode === 'capture') {
+                            setCaptureRect(resetAngle);
+                          } else {
+                            setDisplayRect(resetAngle);
+                          }
+                        }}
                         className="text-[11px] font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white cursor-pointer"
                       >
                         Reset 0°
@@ -1274,32 +1469,57 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                   <div className="flex justify-between">
                     <span>Left / Top</span>
                     <span>
-                      {Math.round(displayRect.xPercent)}% / {Math.round(displayRect.yPercent)}%
+                      {Math.round(activeRect.xPercent)}% / {Math.round(activeRect.yPercent)}%
                     </span>
                   </div>
                   <div className="flex justify-between">
                     <span>Width / Height</span>
                     <span>
-                      {Math.round(displayRect.widthPercent)}% × {Math.round(displayRect.heightPercent)}%
+                      {Math.round(activeRect.widthPercent)}% × {Math.round(activeRect.heightPercent)}%
                     </span>
                   </div>
                 </div>
 
-                {canSaveThumbnail && (
-                  <label className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer pt-1">
-                    <input
-                      type="checkbox"
-                      checked={alsoUpdateThumbnail}
-                      onChange={(e) => setAlsoUpdateThumbnail(e.target.checked)}
-                      className="mt-0.5 w-3.5 h-3.5 accent-[#0F5C6E]"
-                    />
-                    <span>Also save a square thumbnail from this cropped area</span>
-                  </label>
-                )}
+                {mode === 'capture' ? (
+                  <div className="space-y-2 pt-1">
+                    <label className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={captureUseThumbnail}
+                        onChange={(e) => setCaptureUseThumbnail(e.target.checked)}
+                        className="mt-0.5 w-3.5 h-3.5 accent-[#0F5C6E]"
+                      />
+                      <span>Save captured region as the new pattern's thumbnail</span>
+                    </label>
+                    <label className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={captureOpenImmediately}
+                        onChange={(e) => setCaptureOpenImmediately(e.target.checked)}
+                        className="mt-0.5 w-3.5 h-3.5 accent-[#0F5C6E]"
+                      />
+                      <span>Open new pattern right away</span>
+                    </label>
+                  </div>
+                ) : (
+                  <>
+                    {canSaveThumbnail && (
+                      <label className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer pt-1">
+                        <input
+                          type="checkbox"
+                          checked={alsoUpdateThumbnail}
+                          onChange={(e) => setAlsoUpdateThumbnail(e.target.checked)}
+                          className="mt-0.5 w-3.5 h-3.5 accent-[#0F5C6E]"
+                        />
+                        <span>Also save a square thumbnail from this cropped area</span>
+                      </label>
+                    )}
 
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Original borders and tilt are preserved safely so you can readjust or reset anytime.
-                </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Original borders and tilt are preserved safely so you can readjust or reset anytime.
+                    </p>
+                  </>
+                )}
               </>
             ) : (
               <>
@@ -1341,7 +1561,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
         {/* Modal Footer */}
         <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/80 flex items-center justify-between gap-3 shrink-0">
           <p className="hidden sm:block text-xs text-slate-500 dark:text-slate-400">
-            {mode === 'display' && displayTool === 'straighten'
+            {supportsStraighten && displayTool === 'straighten'
               ? 'Click and drag along a horizontal row or chart edge to level the image.'
               : 'Drag inside to reposition, drag handles to resize, or drag outside to draw a new box.'}
           </p>
@@ -1358,14 +1578,24 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
 
             <button
               type="button"
-              disabled={isSaving || !natSize || isRenderingPage || !activeBuffer}
+              disabled={
+                isSaving ||
+                !natSize ||
+                isRenderingPage ||
+                !activeBuffer ||
+                (mode === 'capture' && !captureName.trim())
+              }
               onClick={handleConfirm}
               className="min-h-[40px] px-4 inline-flex items-center gap-1.5 rounded-xl bg-[#0F5C6E] hover:bg-[#0D4B59] text-white text-xs font-semibold cursor-pointer disabled:opacity-40 whitespace-nowrap"
             >
               <Check className="w-4 h-4" aria-hidden="true" />
               <span>
                 {isSaving
-                  ? 'Saving...'
+                  ? mode === 'capture'
+                    ? 'Creating...'
+                    : 'Saving...'
+                  : mode === 'capture'
+                  ? 'Create Pattern'
                   : mode === 'display'
                   ? sourceType === 'pdf'
                     ? editedPdfPageCount === 0

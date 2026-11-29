@@ -293,6 +293,7 @@ export async function uploadPatternToServer(payload: {
   cursor: CursorState;
   counters: CounterState;
   notes: PatternNote[];
+  thumbnailDataUrl?: string | null;
   isSample?: boolean;
   isPublic?: boolean;
   gridData?: CustomGridData | null;
@@ -310,6 +311,7 @@ export async function uploadPatternToServer(payload: {
       cursor: payload.cursor,
       counters: payload.counters,
       notes: payload.notes,
+      thumbnailDataUrl: payload.thumbnailDataUrl ?? null,
       isSample: payload.isSample,
       isPublic: payload.isPublic,
       gridData: payload.gridData ?? null,

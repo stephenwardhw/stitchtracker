@@ -28,6 +28,9 @@ module.exports = {
       autorestart: true,
       watch: false,
       max_memory_restart: '512M',
+      time: true,
+      log_date_format: 'YYYY-MM-DD HH:mm:ss.SSS Z',
+      merge_logs: true,
       env: {
         NODE_ENV: 'production',
         PORT: '3006',

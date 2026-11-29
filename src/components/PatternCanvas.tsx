@@ -17,6 +17,7 @@ import {
   MoveHorizontal,
   MoveVertical,
   Pencil,
+  Scissors,
   Unlock,
   ZoomIn,
   ZoomOut,
@@ -48,7 +49,7 @@ interface PatternCanvasProps {
   canEditGrid?: boolean;
   canSaveThumbnail?: boolean;
   onEditGrid?: () => void;
-  onOpenCropModal?: (mode: 'display' | 'thumbnail') => void;
+  onOpenCropModal?: (mode: 'display' | 'thumbnail' | 'capture') => void;
   onCalibratingBoxChange: (active: boolean) => void;
   onPageCountDetected: (count: number) => void;
   onPageChange: (page: number) => void;
@@ -677,6 +678,20 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
               >
                 <Crop className="w-3.5 h-3.5" aria-hidden="true" />
                 <span className="hidden sm:inline">{hasActiveCrop ? 'Cropped' : 'Crop'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onOpenCropModal('capture')}
+                title={
+                  sourceType === 'pdf'
+                    ? `Capture a portion of PDF page ${currentPage} as a new pattern entry`
+                    : 'Capture a portion of this image as a new pattern entry'
+                }
+                className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Scissors className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">Capture</span>
               </button>
 
               {canSaveThumbnail && (

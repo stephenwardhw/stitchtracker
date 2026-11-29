@@ -15,7 +15,11 @@ import {
   EditableGridPatternInput,
   GridPatternBuilderModal,
 } from './components/GridPatternBuilderModal';
-import { ImageCropModal, ImageCropMode } from './components/ImageCropModal';
+import {
+  CapturePatternPayload,
+  ImageCropModal,
+  ImageCropMode,
+} from './components/ImageCropModal';
 import { NotesPanel } from './components/NotesPanel';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PatternCanvas } from './components/PatternCanvas';
@@ -867,6 +871,65 @@ export default function App() {
     );
   };
 
+  const handleCreatePatternFromCapture = async (payload: CapturePatternPayload) => {
+    const user = currentUserRef.current;
+    if (!user) {
+      throw new Error('You must be signed in to create patterns.');
+    }
+
+    const cleanName = payload.name.trim() || 'Captured Pattern';
+    const initialCursor: CursorState = {
+      ...DEFAULT_CURSOR_STATE,
+      xPercent: 50,
+      yPercent: 50,
+      rowDirection: 'bottom-up',
+      showHorizontal: true,
+      showVertical: true,
+    };
+    const initialCounters: CounterState = {
+      ...DEFAULT_COUNTER_STATE,
+      rowCount: 1,
+      targetRows: null,
+      stitchCount: 1,
+      targetStitches: null,
+    };
+
+    const serverMeta = await uploadPatternToServer({
+      name: cleanName,
+      sourceType: 'image',
+      mimeType: 'image/png',
+      pageCount: 1,
+      fileData: payload.fileData,
+      currentPage: 1,
+      cursor: initialCursor,
+      counters: initialCounters,
+      notes: [],
+      isPublic: payload.isPublic,
+      thumbnailDataUrl: payload.thumbnailDataUrl,
+    });
+
+    const newProject: PatternProject = {
+      ...mergeSummaryWithCache(serverMeta, undefined),
+      fileData: payload.fileData,
+      thumbnailDataUrl: serverMeta.thumbnailDataUrl ?? payload.thumbnailDataUrl,
+      isPublic: serverMeta.isPublic ?? payload.isPublic,
+    };
+
+    await cacheProjectForUser(user.id, newProject);
+    setProjects((prev) => [newProject, ...prev]);
+
+    if (payload.openAfterCreate) {
+      setActiveProjectId(newProject.id);
+      setStoredActiveProjectId(user.id, newProject.id);
+      setActivePatternOnServer(newProject.id).catch(() => {});
+      setActiveNoteId(null);
+      setIsCalibratingBox(false);
+    }
+
+    markSynced();
+    showToast(`Created "${newProject.name}" from captured region.`);
+  };
+
   const handleSetPinnedPatterns = useCallback((nextIds: string[]) => {
     const user = currentUserRef.current;
     if (!user) return;
@@ -1670,6 +1733,7 @@ export default function App() {
               if (!cropProject) return;
               await handleUpdateThumbnail(cropProject.id, thumbUrl);
             }}
+            onCreatePatternFromCapture={handleCreatePatternFromCapture}
           />
         );
       })()}
