@@ -1551,15 +1551,13 @@ export default function App() {
       )}
 
       {/* Top Quick-Switch Pattern & PDF Page Thumbnail Toolbar */}
-      {!focusMode && (
-        <QuickSwitchToolbar
-          pinnedItems={quickSwitchPinnedItems}
-          activeProjectId={activeProject.id}
-          activePageNumber={activeProject.currentPage}
-          onSelectPinnedItem={(patternId, pageNum) => void handleSelectPinnedItem(patternId, pageNum)}
-          onOpenLibrary={() => setIsLibraryOpen(true)}
-        />
-      )}
+      <QuickSwitchToolbar
+        pinnedItems={quickSwitchPinnedItems}
+        activeProjectId={activeProject.id}
+        activePageNumber={activeProject.currentPage}
+        onSelectPinnedItem={(patternId, pageNum) => void handleSelectPinnedItem(patternId, pageNum)}
+        onOpenLibrary={() => setIsLibraryOpen(true)}
+      />
 
       {/* Main Split Workspace — desktop split kept down to 400px viewport width */}
       <main className="flex-1 flex flex-col min-[400px]:flex-row min-h-0 overflow-hidden">

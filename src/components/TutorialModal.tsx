@@ -51,7 +51,7 @@ const TUTORIAL_STEPS: TutorialStep[] = [
       {
         heading: 'Focus Mode, UI Scaling & Responsive Menu',
         detail:
-          'Click Focus Mode in the toolbar to collapse the top navigation, secondary controls, and side panels down to compact collapsed strips for distraction-free knitting—click Restore UI anytime to bring everything back. Adjust button and text size anytime using Size (75%–135%), and on narrower screens extra top-bar buttons move into Menu.',
+          'Click Focus Mode in the toolbar to collapse the top navigation, secondary controls, and side panels down to compact collapsed strips while keeping the Quick-Switch bar and pattern view open—click Restore UI anytime to bring everything back. Adjust button and text size anytime using Size (75%–135%), and on narrower screens extra top-bar buttons move into Menu.',
       },
       {
         heading: 'Zoom, Drop Pin & Freehand Scribbles',
