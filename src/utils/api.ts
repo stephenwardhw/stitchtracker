@@ -6,6 +6,7 @@ import {
   CustomGridData,
   PatternNote,
   PatternSourceType,
+  UserPreferences,
   UserRole,
 } from '../types/pattern';
 
@@ -252,6 +253,19 @@ export async function setPinnedPatternsOnServer(patternIds: string[]): Promise<s
     }
   );
   return data.pinnedPatternIds;
+}
+
+export async function saveUserPreferencesOnServer(
+  preferences: UserPreferences
+): Promise<UserPreferences> {
+  const data = await apiFetch<{ ok: boolean; preferences: UserPreferences }>(
+    '/api/auth/preferences',
+    {
+      method: 'PUT',
+      body: JSON.stringify({ preferences }),
+    }
+  );
+  return data.preferences;
 }
 
 export async function fetchUserDirectory(): Promise<DirectoryUser[]> {

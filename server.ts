@@ -10,23 +10,32 @@ import type {
   CursorState,
   CustomGridData,
   CustomGridStampData,
+  DrawingStroke,
   ExtraCounterColor,
   ExtraCounterItem,
   ImageCropRect,
   PatternNote,
+  PlacePinState,
   RowDirection,
+  TapCountDirection,
+  UserPreferences,
   UserRole,
 } from './src/types/pattern.ts';
+import { DEFAULT_USER_PREFERENCES } from './src/types/pattern.ts';
 import {
   adminUpdateUser,
   claimInitialAdminForUser,
   createPatternWithState,
   createUser,
+  createUserSession,
   DatabaseUnavailableError,
   deleteOrLeavePattern,
   deleteUserCascade,
+  deleteUserSessionByTokenHash,
+  deleteUserSessionsForUser,
   findUserById,
   findUserByUsername,
+  findUserSessionByTokenHash,
   getAccessiblePatternForUser,
   getAdminUserSummaryById,
   getAuthStatusCounts,
@@ -40,6 +49,8 @@ import {
   saveUserResetToken,
   setUserLastActivePattern,
   setUserPinnedPatterns,
+  setUserPreferences,
+  touchUserSession,
   updatePatternGridContent,
   updatePatternMetadata,
   updatePatternThumbnail,
@@ -52,16 +63,19 @@ import {
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 const SESSION_COOKIE = 'rowline_session';
-const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+const SESSION_TTL_MS = 365 * 24 * 60 * 60 * 1000; // 365 days persistent until logout
+const SESSION_SLIDING_THRESHOLD_MS = 300 * 24 * 60 * 60 * 1000;
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB
 const MAX_THUMBNAIL_BYTES = 350 * 1024; // 350 KB
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const MAX_PAGE_THUMBNAIL_BYTES = 180 * 1024; // 180 KB per page thumbnail
 
 const DEFAULT_CURSOR: CursorState = {
   xPercent: 48,
   yPercent: 68,
   showHorizontal: true,
   showVertical: true,
+  lineOpacity: 90,
+  showCenterLine: true,
   locked: false,
   tuningLocked: false,
   stepYPercent: 3.1,
@@ -74,16 +88,23 @@ const DEFAULT_CURSOR: CursorState = {
   color: 'amber',
   imageCrop: null,
   pageCrops: null,
+  pageThumbnails: null,
+  pin: null,
+  zoom: 1,
+  drawings: [],
 };
 
 const DEFAULT_COUNTERS: CounterState = {
   rowCount: 1,
   targetRows: 20,
+  rowTapDirection: 'up',
   stitchCount: 1,
   targetStitches: 16,
+  stitchTapDirection: 'up',
   repeatCount: 1,
   repeatLabel: 'Cable Repeat',
   repeatTarget: 8,
+  repeatTapDirection: 'up',
   extraCounters: [],
 };
 
@@ -138,43 +159,8 @@ function verifyResetCode(rawCode: unknown, storedHash: string | null | undefined
   return crypto.timingSafeEqual(actualBuf, expectedBuf);
 }
 
-function signSessionToken(userId: string, tokenVersion: number): string {
-  const exp = Date.now() + SESSION_TTL_MS;
-  const payload = Buffer.from(
-    JSON.stringify({ uid: userId, tv: tokenVersion, exp }),
-    'utf8'
-  ).toString('base64url');
-  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
-  return `${payload}.${sig}`;
-}
-
-function verifySessionToken(token: string): { uid: string; tv: number } | null {
-  const parts = token.split('.');
-  if (parts.length !== 2) return null;
-  const [payload, sig] = parts;
-  if (!payload || !sig) return null;
-  const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
-  const sigBuf = Buffer.from(sig, 'utf8');
-  const expectedBuf = Buffer.from(expectedSig, 'utf8');
-  if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
-    return null;
-  }
-  try {
-    const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
-      uid?: string;
-      tv?: number;
-      exp?: number;
-    };
-    if (!decoded.uid || typeof decoded.exp !== 'number' || decoded.exp < Date.now()) {
-      return null;
-    }
-    return {
-      uid: decoded.uid,
-      tv: typeof decoded.tv === 'number' ? decoded.tv : 0,
-    };
-  } catch {
-    return null;
-  }
+function hashSessionToken(token: string): string {
+  return crypto.createHash('sha256').update(token, 'utf8').digest('hex');
 }
 
 function parseCookies(cookieHeader: string | undefined): Record<string, string> {
@@ -185,7 +171,13 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
     if (eq === -1) continue;
     const key = part.slice(0, eq).trim();
     const val = part.slice(eq + 1).trim();
-    if (key) out[key] = decodeURIComponent(val);
+    if (key) {
+      try {
+        out[key] = decodeURIComponent(val);
+      } catch {
+        out[key] = val;
+      }
+    }
   }
   return out;
 }
@@ -196,8 +188,7 @@ function isHttpsRequest(req: Request): boolean {
   return typeof proto === 'string' && proto.split(',')[0].trim().toLowerCase() === 'https';
 }
 
-function setSessionCookie(req: Request, res: Response, userId: string, tokenVersion: number): void {
-  const token = signSessionToken(userId, tokenVersion);
+function applySessionCookieHeader(req: Request, res: Response, token: string): void {
   const maxAgeSec = Math.floor(SESSION_TTL_MS / 1000);
   const parts = [`${SESSION_COOKIE}=${encodeURIComponent(token)}`, 'Path=/', `Max-Age=${maxAgeSec}`, 'HttpOnly'];
   if (isHttpsRequest(req)) {
@@ -208,6 +199,19 @@ function setSessionCookie(req: Request, res: Response, userId: string, tokenVers
   res.setHeader('Set-Cookie', parts.join('; '));
 }
 
+async function issueSessionCookie(
+  req: Request,
+  res: Response,
+  userId: string,
+  tokenVersion: number
+): Promise<void> {
+  const token = crypto.randomBytes(32).toString('base64url');
+  const tokenHash = hashSessionToken(token);
+  const expiresAt = Date.now() + SESSION_TTL_MS;
+  await createUserSession(tokenHash, userId, tokenVersion, expiresAt);
+  applySessionCookieHeader(req, res, token);
+}
+
 function clearSessionCookie(req: Request, res: Response): void {
   const parts = [`${SESSION_COOKIE}=`, 'Path=/', 'Max-Age=0', 'HttpOnly'];
   if (isHttpsRequest(req)) {
@@ -216,6 +220,38 @@ function clearSessionCookie(req: Request, res: Response): void {
     parts.push('SameSite=Lax');
   }
   res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+async function resolveSessionUser(req: Request, res: Response): Promise<UserRecord | null> {
+  const cookies = parseCookies(req.headers.cookie);
+  const token = cookies[SESSION_COOKIE];
+  if (!token || token.length < 16 || token.length > 512) return null;
+
+  const tokenHash = hashSessionToken(token);
+  const session = await findUserSessionByTokenHash(tokenHash);
+  if (!session) {
+    clearSessionCookie(req, res);
+    return null;
+  }
+
+  const now = Date.now();
+  if (
+    session.expiresAt <= now ||
+    (session.user.tokenVersion ?? 0) !== session.tokenVersion
+  ) {
+    await deleteUserSessionByTokenHash(tokenHash).catch(() => {});
+    clearSessionCookie(req, res);
+    return null;
+  }
+
+  // Sliding refresh once enough time has elapsed so active users stay signed in until logout
+  if (session.expiresAt - now < SESSION_SLIDING_THRESHOLD_MS) {
+    const nextExpiry = now + SESSION_TTL_MS;
+    await touchUserSession(tokenHash, nextExpiry).catch(() => {});
+    applySessionCookieHeader(req, res, token);
+  }
+
+  return session.user;
 }
 
 function normalizeUsername(raw: unknown): string {
@@ -275,6 +311,82 @@ function sanitizePageCrops(
   return Object.keys(out).length > 0 ? out : null;
 }
 
+function sanitizePlacePin(
+  raw: unknown,
+  fallback: PlacePinState | null | undefined
+): PlacePinState | null {
+  if (raw === null) return null;
+  if (raw === undefined) return fallback ?? null;
+  if (typeof raw !== 'object' || Array.isArray(raw)) return fallback ?? null;
+  const obj = raw as Partial<PlacePinState>;
+  return {
+    xPercent: Number(clampNum(obj.xPercent, 0, 100, 50).toFixed(2)),
+    yPercent: Number(clampNum(obj.yPercent, 0, 100, 50).toFixed(2)),
+    visible: typeof obj.visible === 'boolean' ? obj.visible : true,
+  };
+}
+
+function sanitizePageThumbnails(
+  raw: unknown,
+  fallback: Record<string, string> | null | undefined
+): Record<string, string> | null {
+  if (raw === null) return null;
+  if (raw === undefined) return fallback ?? null;
+  if (typeof raw !== 'object' || Array.isArray(raw)) return fallback ?? null;
+  const out: Record<string, string> = {};
+  const entries = Object.entries(raw as Record<string, unknown>).slice(0, 100);
+  for (const [key, val] of entries) {
+    if (!/^[1-9]\d{0,3}$/.test(key)) continue;
+    const pageNum = parseInt(key, 10);
+    if (pageNum < 1 || pageNum > 2000 || typeof val !== 'string') continue;
+    const match = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=\s]+)$/i.exec(val.trim());
+    if (!match) continue;
+    const cleanB64 = match[2].replace(/\s+/g, '');
+    const buf = Buffer.from(cleanB64, 'base64');
+    if (buf.length === 0 || buf.length > MAX_PAGE_THUMBNAIL_BYTES) continue;
+    out[String(pageNum)] = `data:image/${match[1].toLowerCase()};base64,${buf.toString('base64')}`;
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+function sanitizeDrawings(
+  raw: unknown,
+  fallback: DrawingStroke[] | undefined
+): DrawingStroke[] {
+  if (raw === undefined) return fallback ?? [];
+  if (!Array.isArray(raw)) return [];
+  const out: DrawingStroke[] = [];
+  for (const item of raw.slice(0, 1000)) {
+    if (!item || typeof item !== 'object') continue;
+    const st = item as Partial<DrawingStroke>;
+    if (!Array.isArray(st.points) || st.points.length === 0) continue;
+    const color =
+      typeof st.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(st.color.trim())
+        ? st.color.trim().toLowerCase()
+        : '#ef4444';
+    const points: Array<{ x: number; y: number }> = [];
+    for (const pt of st.points.slice(0, 800)) {
+      if (!pt || typeof pt !== 'object') continue;
+      const p = pt as { x?: unknown; y?: unknown };
+      if (typeof p.x !== 'number' || typeof p.y !== 'number') continue;
+      if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+      points.push({
+        x: Number(clampNum(p.x, 0, 100, 0).toFixed(2)),
+        y: Number(clampNum(p.y, 0, 100, 0).toFixed(2)),
+      });
+    }
+    if (points.length === 0) continue;
+    out.push({
+      id: typeof st.id === 'string' && st.id.length > 0 && st.id.length <= 80 ? st.id : crypto.randomUUID(),
+      pageNumber: Math.round(clampNum(st.pageNumber, 1, 2000, 1)),
+      color,
+      widthPercent: Number(clampNum(st.widthPercent, 0.15, 3, 0.45).toFixed(2)),
+      points,
+    });
+  }
+  return out;
+}
+
 function sanitizeCursor(raw: unknown, fallback: CursorState): CursorState {
   const src = raw && typeof raw === 'object' ? (raw as Partial<CursorState>) : {};
   const validColors: CursorColor[] = ['amber', 'sky', 'teal', 'rose'];
@@ -284,6 +396,11 @@ function sanitizeCursor(raw: unknown, fallback: CursorState): CursorState {
     yPercent: clampNum(src.yPercent, 0, 100, fallback.yPercent),
     showHorizontal: typeof src.showHorizontal === 'boolean' ? src.showHorizontal : fallback.showHorizontal,
     showVertical: typeof src.showVertical === 'boolean' ? src.showVertical : fallback.showVertical,
+    lineOpacity: Math.round(clampNum(src.lineOpacity, 0, 100, fallback.lineOpacity ?? 90)),
+    showCenterLine:
+      typeof src.showCenterLine === 'boolean'
+        ? src.showCenterLine
+        : (fallback.showCenterLine ?? true),
     locked: typeof src.locked === 'boolean' ? src.locked : fallback.locked,
     tuningLocked: typeof src.tuningLocked === 'boolean' ? src.tuningLocked : (fallback.tuningLocked ?? false),
     stepYPercent: clampNum(src.stepYPercent, 0.1, 50, fallback.stepYPercent),
@@ -304,7 +421,15 @@ function sanitizeCursor(raw: unknown, fallback: CursorState): CursorState {
     color: validColors.includes(src.color as CursorColor) ? (src.color as CursorColor) : fallback.color,
     imageCrop: sanitizeImageCrop(src.imageCrop, fallback.imageCrop),
     pageCrops: sanitizePageCrops(src.pageCrops, fallback.pageCrops),
+    pageThumbnails: sanitizePageThumbnails(src.pageThumbnails, fallback.pageThumbnails),
+    pin: sanitizePlacePin(src.pin, fallback.pin),
+    zoom: Number(clampNum(src.zoom, 0.5, 3, fallback.zoom ?? 1).toFixed(2)),
+    drawings: sanitizeDrawings(src.drawings, fallback.drawings),
   };
+}
+
+function sanitizeTapDirection(raw: unknown, fallback: TapCountDirection = 'up'): TapCountDirection {
+  return raw === 'down' ? 'down' : raw === 'up' ? 'up' : fallback;
 }
 
 function sanitizeExtraCounters(raw: unknown, fallback: ExtraCounterItem[]): ExtraCounterItem[] {
@@ -314,10 +439,11 @@ function sanitizeExtraCounters(raw: unknown, fallback: ExtraCounterItem[]): Extr
   for (const item of raw.slice(0, 5)) {
     if (!item || typeof item !== 'object') continue;
     const ec = item as Partial<ExtraCounterItem>;
+    const desc = typeof ec.description === 'string' ? ec.description.trim().slice(0, 160) : '';
     out.push({
       id: typeof ec.id === 'string' && ec.id.length > 0 && ec.id.length <= 80 ? ec.id : crypto.randomUUID(),
       label: typeof ec.label === 'string' ? ec.label.trim().slice(0, 48) || 'Counter' : 'Counter',
-      description: typeof ec.description === 'string' ? ec.description.trim().slice(0, 160) : '',
+      description: desc,
       count: Math.round(clampNum(ec.count, 0, 100000, 0)),
       target:
         ec.target === null
@@ -326,6 +452,8 @@ function sanitizeExtraCounters(raw: unknown, fallback: ExtraCounterItem[]): Extr
           ? Math.round(clampNum(ec.target, 1, 100000, 1))
           : null,
       color: validColors.includes(ec.color as ExtraCounterColor) ? (ec.color as ExtraCounterColor) : 'teal',
+      showDescription: typeof ec.showDescription === 'boolean' ? ec.showDescription : Boolean(desc),
+      tapDirection: sanitizeTapDirection(ec.tapDirection, 'up'),
     });
   }
   return out;
@@ -341,6 +469,7 @@ function sanitizeCounters(raw: unknown, fallback: CounterState): CounterState {
         : typeof src.targetRows === 'number' && Number.isFinite(src.targetRows)
         ? Math.round(clampNum(src.targetRows, 1, 100000, 1))
         : fallback.targetRows,
+    rowTapDirection: sanitizeTapDirection(src.rowTapDirection, fallback.rowTapDirection ?? 'up'),
     stitchCount: Math.round(clampNum(src.stitchCount, 0, 100000, fallback.stitchCount)),
     targetStitches:
       src.targetStitches === null
@@ -348,6 +477,7 @@ function sanitizeCounters(raw: unknown, fallback: CounterState): CounterState {
         : typeof src.targetStitches === 'number' && Number.isFinite(src.targetStitches)
         ? Math.round(clampNum(src.targetStitches, 1, 100000, 1))
         : fallback.targetStitches,
+    stitchTapDirection: sanitizeTapDirection(src.stitchTapDirection, fallback.stitchTapDirection ?? 'up'),
     repeatCount: Math.round(clampNum(src.repeatCount, 0, 100000, fallback.repeatCount)),
     repeatLabel:
       typeof src.repeatLabel === 'string'
@@ -359,6 +489,7 @@ function sanitizeCounters(raw: unknown, fallback: CounterState): CounterState {
         : typeof src.repeatTarget === 'number' && Number.isFinite(src.repeatTarget)
         ? Math.round(clampNum(src.repeatTarget, 1, 100000, 1))
         : fallback.repeatTarget,
+    repeatTapDirection: sanitizeTapDirection(src.repeatTapDirection, fallback.repeatTapDirection ?? 'up'),
     extraCounters: sanitizeExtraCounters(src.extraCounters, fallback.extraCounters || []),
   };
 }
@@ -513,6 +644,46 @@ function sanitizeGridData(
   return { ok: true, value: sanitized };
 }
 
+function sanitizeUserPreferences(
+  raw: unknown,
+  fallback: UserPreferences = DEFAULT_USER_PREFERENCES
+): UserPreferences {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Partial<UserPreferences>) : {};
+  return {
+    theme: src.theme === 'dark' ? 'dark' : src.theme === 'light' ? 'light' : fallback.theme,
+    uiScale: Number(clampNum(src.uiScale, 0.75, 1.35, fallback.uiScale).toFixed(2)),
+    rightRailMode:
+      src.rightRailMode === 'notes'
+        ? 'notes'
+        : src.rightRailMode === 'counters'
+        ? 'counters'
+        : fallback.rightRailMode,
+    countersCollapsed:
+      typeof src.countersCollapsed === 'boolean' ? src.countersCollapsed : fallback.countersCollapsed,
+    notesCollapsed:
+      typeof src.notesCollapsed === 'boolean' ? src.notesCollapsed : fallback.notesCollapsed,
+    showCursorTuning:
+      typeof src.showCursorTuning === 'boolean' ? src.showCursorTuning : fallback.showCursorTuning,
+    showNoteMarkers:
+      typeof src.showNoteMarkers === 'boolean' ? src.showNoteMarkers : fallback.showNoteMarkers,
+  };
+}
+
+function parsePinnedPatternEntry(raw: string): { canonical: string; patternId: string } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const pageMatch = /^([a-zA-Z0-9_-]{4,80})#page=([1-9]\d{0,3})$/.exec(trimmed);
+  if (pageMatch) {
+    const pageNum = parseInt(pageMatch[2], 10);
+    if (pageNum < 1 || pageNum > 2000) return null;
+    return { canonical: `${pageMatch[1]}#page=${pageNum}`, patternId: pageMatch[1] };
+  }
+  if (/^[a-zA-Z0-9_-]{4,80}$/.test(trimmed)) {
+    return { canonical: trimmed, patternId: trimmed };
+  }
+  return null;
+}
+
 function publicUser(user: UserRecord) {
   return {
     id: user.id,
@@ -521,6 +692,7 @@ function publicUser(user: UserRecord) {
     role: user.role,
     lastActivePatternId: user.lastActivePatternId,
     pinnedPatternIds: user.pinnedPatternIds ?? [],
+    preferences: sanitizeUserPreferences(user.preferences, DEFAULT_USER_PREFERENCES),
     createdAt: user.createdAt,
   };
 }
@@ -569,21 +741,9 @@ function requireCsrf(req: Request, res: Response, next: NextFunction): void {
 
 const requireAuth = asyncRoute(
   async (req: AuthedRequest, res: Response, next: NextFunction): Promise<void> => {
-    const cookies = parseCookies(req.headers.cookie);
-    const token = cookies[SESSION_COOKIE];
-    if (!token) {
+    const user = await resolveSessionUser(req, res);
+    if (!user) {
       res.status(401).json({ error: 'Authentication required' });
-      return;
-    }
-    const verified = verifySessionToken(token);
-    if (!verified) {
-      res.status(401).json({ error: 'Session expired. Please sign in again.' });
-      return;
-    }
-    const user = await findUserById(verified.uid);
-    if (!user || (user.tokenVersion ?? 0) !== verified.tv) {
-      clearSessionCookie(req, res);
-      res.status(401).json({ error: 'Session expired. Please sign in again.' });
       return;
     }
     req.authUser = user;
@@ -618,21 +778,8 @@ async function createApp() {
       const hasAdmin = adminCount > 0;
       const requiresSetupCode = Boolean(process.env.ADMIN_SETUP_CODE?.trim());
 
-      const cookies = parseCookies(req.headers.cookie);
-      const token = cookies[SESSION_COOKIE];
-      if (!token) {
-        res.json({ user: null, hasAdmin, requiresSetupCode });
-        return;
-      }
-      const verified = verifySessionToken(token);
-      if (!verified) {
-        clearSessionCookie(req, res);
-        res.json({ user: null, hasAdmin, requiresSetupCode });
-        return;
-      }
-      const user = await findUserById(verified.uid);
-      if (!user || (user.tokenVersion ?? 0) !== verified.tv) {
-        clearSessionCookie(req, res);
+      const user = await resolveSessionUser(req, res);
+      if (!user) {
         res.json({ user: null, hasAdmin, requiresSetupCode });
         return;
       }
@@ -687,7 +834,7 @@ async function createApp() {
       };
 
       await createUser(user);
-      setSessionCookie(req, res, user.id, user.tokenVersion);
+      await issueSessionCookie(req, res, user.id, user.tokenVersion);
       res.status(201).json({ user: publicUser(user) });
     })
   );
@@ -710,7 +857,7 @@ async function createApp() {
         return;
       }
 
-      setSessionCookie(req, res, user.id, user.tokenVersion ?? 0);
+      await issueSessionCookie(req, res, user.id, user.tokenVersion ?? 0);
       res.json({ user: publicUser(user) });
     })
   );
@@ -743,7 +890,8 @@ async function createApp() {
         return;
       }
 
-      setSessionCookie(req, res, updated.id, updated.tokenVersion);
+      await deleteUserSessionsForUser(updated.id);
+      await issueSessionCookie(req, res, updated.id, updated.tokenVersion);
       res.json({ ok: true, user: publicUser(updated) });
     })
   );
@@ -778,16 +926,25 @@ async function createApp() {
         return;
       }
 
-      setSessionCookie(req, res, updated.id, updated.tokenVersion);
+      await deleteUserSessionsForUser(updated.id);
+      await issueSessionCookie(req, res, updated.id, updated.tokenVersion);
       res.json({ ok: true, user: publicUser(updated) });
     })
   );
 
   // Sign out
-  app.post('/api/auth/logout', (req, res) => {
-    clearSessionCookie(req, res);
-    res.json({ ok: true });
-  });
+  app.post(
+    '/api/auth/logout',
+    asyncRoute(async (req, res) => {
+      const cookies = parseCookies(req.headers.cookie);
+      const token = cookies[SESSION_COOKIE];
+      if (token) {
+        await deleteUserSessionByTokenHash(hashSessionToken(token)).catch(() => {});
+      }
+      clearSessionCookie(req, res);
+      res.json({ ok: true });
+    })
+  );
 
   // One-time bootstrap to claim initial admin access only when zero admins exist in the database
   app.post(
@@ -941,8 +1098,11 @@ async function createApp() {
         return;
       }
 
-      if (result.roleChanged && targetId === currentUser.id && result.user) {
-        setSessionCookie(req, res, currentUser.id, result.user.tokenVersion);
+      if (result.roleChanged) {
+        await deleteUserSessionsForUser(targetId);
+        if (targetId === currentUser.id && result.user) {
+          await issueSessionCookie(req, res, currentUser.id, result.user.tokenVersion);
+        }
       }
 
       const summary = await getAdminUserSummaryById(targetId);
@@ -998,8 +1158,9 @@ async function createApp() {
         return;
       }
 
+      await deleteUserSessionsForUser(targetId);
       if (targetId === currentUser.id) {
-        setSessionCookie(req, res, currentUser.id, updated.tokenVersion);
+        await issueSessionCookie(req, res, currentUser.id, updated.tokenVersion);
       }
 
       res.json({ ok: true });
@@ -1062,7 +1223,7 @@ async function createApp() {
     })
   );
 
-  // Save user's pinned patterns for the top quick-switch toolbar
+  // Save user's pinned patterns (including optional PDF page pins <id>#page=<n>) for the top quick-switch toolbar
   app.put(
     '/api/auth/pinned-patterns',
     requireAuth,
@@ -1076,16 +1237,29 @@ async function createApp() {
       const accessibleSet = new Set(accessible.map((r) => r.pattern.id));
       const seen = new Set<string>();
       const validIds: string[] = [];
-      for (const rawId of req.body.patternIds.slice(0, 50)) {
+      for (const rawId of req.body.patternIds.slice(0, 80)) {
         if (typeof rawId !== 'string') continue;
-        const cleanId = rawId.trim();
-        if (!cleanId || seen.has(cleanId) || !accessibleSet.has(cleanId)) continue;
-        seen.add(cleanId);
-        validIds.push(cleanId);
+        const parsed = parsePinnedPatternEntry(rawId);
+        if (!parsed || seen.has(parsed.canonical) || !accessibleSet.has(parsed.patternId)) continue;
+        seen.add(parsed.canonical);
+        validIds.push(parsed.canonical);
       }
 
       await setUserPinnedPatterns(currentUser.id, validIds);
       res.json({ ok: true, pinnedPatternIds: validIds });
+    })
+  );
+
+  // Save user UI & workspace preferences so they restore on next login
+  app.put(
+    '/api/auth/preferences',
+    requireAuth,
+    asyncRoute(async (req: AuthedRequest, res) => {
+      const currentUser = req.authUser!;
+      const existing = sanitizeUserPreferences(currentUser.preferences, DEFAULT_USER_PREFERENCES);
+      const nextPreferences = sanitizeUserPreferences(req.body?.preferences ?? req.body, existing);
+      await setUserPreferences(currentUser.id, nextPreferences);
+      res.json({ ok: true, preferences: nextPreferences });
     })
   );
 
@@ -1137,9 +1311,10 @@ async function createApp() {
         .sort((a, b) => b.updatedAt - a.updatedAt);
 
       const accessibleSet = new Set(patterns.map((p) => p.id));
-      const pinnedPatternIds = (currentUser.pinnedPatternIds ?? []).filter((id) =>
-        accessibleSet.has(id)
-      );
+      const pinnedPatternIds = (currentUser.pinnedPatternIds ?? []).filter((entry) => {
+        const parsed = parsePinnedPatternEntry(entry);
+        return Boolean(parsed && accessibleSet.has(parsed.patternId));
+      });
 
       res.json({
         patterns,

@@ -6,9 +6,13 @@ import {
   FolderOpen,
   Grid,
   Menu,
+  Minus,
   Moon,
+  Plus,
+  RotateCcw,
   ShieldCheck,
   Sun,
+  Type,
   Upload,
   User,
 } from 'lucide-react';
@@ -17,7 +21,7 @@ import { getFormattedBuildInfo } from '../utils/buildInfo';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface HeaderActionItem {
-  id: 'import' | 'grid' | 'tutorial' | 'theme' | 'admin' | 'account';
+  id: 'import' | 'grid' | 'tutorial' | 'theme' | 'scale' | 'admin' | 'account';
   label: string;
   title?: string;
   icon: React.ReactNode;
@@ -28,7 +32,9 @@ interface WorkspaceHeaderProps {
   activeProjectName: string;
   currentUser: AuthUser;
   theme: 'light' | 'dark';
+  uiScale: number;
   isExporting: boolean;
+  onChangeUiScale: (nextScale: number) => void;
   onOpenLibrary: () => void;
   onImportFile: () => void;
   onOpenGridBuilder: () => void;
@@ -43,7 +49,9 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
   activeProjectName,
   currentUser,
   theme,
+  uiScale,
   isExporting,
+  onChangeUiScale,
   onOpenLibrary,
   onImportFile,
   onOpenGridBuilder,
@@ -54,14 +62,18 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
   onExportPdf,
 }) => {
   const buildInfo = getFormattedBuildInfo();
-  const [visibleCount, setVisibleCount] = useState<number>(6);
+  const [visibleCount, setVisibleCount] = useState<number>(7);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const [isScaleOpen, setIsScaleOpen] = useState(false);
 
   const navRef = useRef<HTMLElement>(null);
   const patternBtnRef = useRef<HTMLButtonElement>(null);
   const menuWrapperRef = useRef<HTMLDivElement>(null);
+  const scalePopoverRef = useRef<HTMLDivElement>(null);
   const measureItemRefs = useRef<Record<string, HTMLSpanElement | null>>({});
   const measureMenuBtnRef = useRef<HTMLSpanElement | null>(null);
+
+  const scalePct = Math.round(uiScale * 100);
 
   const actionItems = useMemo<HeaderActionItem[]>(() => {
     const items: HeaderActionItem[] = [
@@ -98,6 +110,13 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
           ),
         onClick: onToggleTheme,
       },
+      {
+        id: 'scale',
+        label: `Size ${scalePct}%`,
+        title: 'Adjust UI size for your screen',
+        icon: <Type className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />,
+        onClick: () => setIsScaleOpen((v) => !v),
+      },
     ];
 
     if (currentUser.role === 'admin') {
@@ -128,6 +147,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
     onOpenGridBuilder,
     onOpenTutorial,
     onToggleTheme,
+    scalePct,
     theme,
   ]);
 
@@ -177,7 +197,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
 
   useLayoutEffect(() => {
     recalculateOverflow();
-  }, [recalculateOverflow, activeProjectName]);
+  }, [recalculateOverflow, activeProjectName, uiScale]);
 
   useEffect(() => {
     const navEl = navRef.current;
@@ -194,16 +214,26 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
   }, [recalculateOverflow]);
 
   useEffect(() => {
-    if (!isMenuOpen) return;
+    if (!isMenuOpen && !isScaleOpen) return;
     const onPointerDown = (e: MouseEvent | TouchEvent) => {
       const target = e.target as Node | null;
-      if (menuWrapperRef.current && target && !menuWrapperRef.current.contains(target)) {
+      if (isMenuOpen && menuWrapperRef.current && target && !menuWrapperRef.current.contains(target)) {
         setIsMenuOpen(false);
+      }
+      if (
+        isScaleOpen &&
+        scalePopoverRef.current &&
+        target &&
+        !scalePopoverRef.current.contains(target) &&
+        !(menuWrapperRef.current && menuWrapperRef.current.contains(target))
+      ) {
+        setIsScaleOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setIsMenuOpen(false);
+        setIsScaleOpen(false);
       }
     };
     document.addEventListener('mousedown', onPointerDown);
@@ -214,7 +244,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
       document.removeEventListener('touchstart', onPointerDown);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [isMenuOpen]);
+  }, [isMenuOpen, isScaleOpen]);
 
   const visibleItems = actionItems.slice(0, visibleCount);
   const overflowItems = actionItems.slice(visibleCount);
@@ -260,8 +290,8 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
         <span
           title={
             buildInfo.isoTime
-              ? `Build ${buildInfo.buildNumber} · ${buildInfo.isoTime}`
-              : `Build ${buildInfo.buildNumber}`
+              ? `Version ${buildInfo.buildLabel} · ${buildInfo.isoTime}`
+              : `Version ${buildInfo.buildLabel}`
           }
           className="text-[11px] font-mono-tabular text-slate-400 dark:text-slate-500 whitespace-nowrap shrink-0"
         >
@@ -289,18 +319,93 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
           <span className="truncate">{activeProjectName}</span>
         </button>
 
-        {visibleItems.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            onClick={item.onClick}
-            title={item.title}
-            className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            {item.icon}
-            <span>{item.label}</span>
-          </button>
-        ))}
+        {visibleItems.map((item) =>
+          item.id === 'scale' ? (
+            <div key={item.id} ref={scalePopoverRef} className="relative shrink-0">
+              <button
+                type="button"
+                onClick={item.onClick}
+                title={item.title}
+                aria-expanded={isScaleOpen}
+                className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+              {isScaleOpen && (
+                <div
+                  role="dialog"
+                  aria-label="UI Display Scale"
+                  className="absolute left-0 top-full mt-2 w-60 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl p-3.5 z-50 space-y-2.5"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                      UI Size
+                    </span>
+                    <span className="text-xs font-mono-tabular font-bold text-[#0F5C6E] dark:text-sky-400">
+                      {scalePct}%
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onChangeUiScale(Math.max(0.75, Number((uiScale - 0.05).toFixed(2))))}
+                      aria-label="Decrease UI size"
+                      className="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+                    <input
+                      type="range"
+                      min={0.75}
+                      max={1.35}
+                      step={0.05}
+                      value={uiScale}
+                      onChange={(e) => onChangeUiScale(parseFloat(e.target.value))}
+                      aria-label="UI display scale"
+                      className="flex-1 accent-[#0F5C6E]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => onChangeUiScale(Math.min(1.35, Number((uiScale + 0.05).toFixed(2))))}
+                      aria-label="Increase UI size"
+                      className="w-8 h-8 rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-between gap-1 pt-0.5">
+                    {[0.85, 1.0, 1.15, 1.3].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => onChangeUiScale(preset)}
+                        className={`px-2 py-1 rounded-md text-[11px] font-mono-tabular font-semibold cursor-pointer ${
+                          Math.abs(uiScale - preset) < 0.02
+                            ? 'bg-[#0F5C6E] text-white'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                        }`}
+                      >
+                        {Math.round(preset * 100)}%
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <button
+              key={item.id}
+              type="button"
+              onClick={item.onClick}
+              title={item.title}
+              className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {item.icon}
+              <span>{item.label}</span>
+            </button>
+          )
+        )}
 
         {overflowItems.length > 0 && (
           <div ref={menuWrapperRef} className="relative shrink-0">
@@ -328,23 +433,68 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
               <div
                 role="menu"
                 aria-label="Additional workspace actions"
-                className="absolute right-0 sm:left-0 sm:right-auto top-full mt-1.5 w-52 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1.5 z-50"
+                className="absolute right-0 sm:left-0 sm:right-auto top-full mt-1.5 w-56 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1.5 z-50"
               >
-                {overflowItems.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setIsMenuOpen(false);
-                      item.onClick();
-                    }}
-                    className="w-full px-3.5 py-2.5 text-left text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
-                  >
-                    <span className="text-[#0F5C6E] dark:text-sky-400 shrink-0">{item.icon}</span>
-                    <span className="truncate">{item.label}</span>
-                  </button>
-                ))}
+                {overflowItems.map((item) =>
+                  item.id === 'scale' ? (
+                    <div
+                      key={item.id}
+                      className="px-3.5 py-2 border-y border-slate-100 dark:border-slate-800 my-1 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between text-xs font-medium text-slate-700 dark:text-slate-200">
+                        <span className="inline-flex items-center gap-2">
+                          <Type className="w-3.5 h-3.5 text-[#0F5C6E] dark:text-sky-400" />
+                          <span>UI Size</span>
+                        </span>
+                        <span className="font-mono-tabular font-bold">{scalePct}%</span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onChangeUiScale(Math.max(0.75, Number((uiScale - 0.05).toFixed(2))))
+                          }
+                          aria-label="Decrease UI size"
+                          className="w-7 h-7 rounded-md border border-slate-200 dark:border-slate-700 flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          <Minus className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onChangeUiScale(1)}
+                          className="flex-1 h-7 rounded-md border border-slate-200 dark:border-slate-700 text-[11px] font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center justify-center gap-1 cursor-pointer"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>Reset</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onChangeUiScale(Math.min(1.35, Number((uiScale + 0.05).toFixed(2))))
+                          }
+                          aria-label="Increase UI size"
+                          className="w-7 h-7 rounded-md border border-slate-200 dark:border-slate-700 flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setIsMenuOpen(false);
+                        item.onClick();
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5 cursor-pointer"
+                    >
+                      <span className="text-[#0F5C6E] dark:text-sky-400 shrink-0">{item.icon}</span>
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  )
+                )}
               </div>
             )}
           </div>

@@ -1,13 +1,17 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  Eye,
+  EyeOff,
+  FileText,
   Grid,
   Link2,
   Lock,
   Minus,
+  MoreVertical,
   Plus,
   RotateCcw,
   SlidersHorizontal,
@@ -20,6 +24,7 @@ import {
   CursorState,
   ExtraCounterColor,
   ExtraCounterItem,
+  TapCountDirection,
 } from '../types/pattern';
 import { ConfirmModal } from './ConfirmModal';
 
@@ -27,6 +32,8 @@ interface CounterPanelProps {
   counters: CounterState;
   cursor: CursorState;
   isCalibratingBox: boolean;
+  showCursorTuning?: boolean;
+  onToggleCursorTuning?: () => void;
   onStartBoxCalibration: () => void;
   onStepRow: (delta: number) => void;
   onStepStitch: (delta: number) => void;
@@ -42,7 +49,7 @@ const COLOR_SWATCHES: Array<{ id: CursorColor; label: string; dotClass: string }
   { id: 'rose', label: 'Rose', dotClass: 'bg-rose-500' },
 ];
 
-const EXTRA_COUNTER_COLORS: Array<{
+export const EXTRA_COUNTER_COLORS: Array<{
   id: ExtraCounterColor;
   label: string;
   dotClass: string;
@@ -119,10 +126,275 @@ function clampTunePercent(raw: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, Number(raw.toFixed(2))));
 }
 
+interface CounterMenuButtonProps {
+  menuId: string;
+  label: string;
+  isOpen: boolean;
+  onToggle: () => void;
+  onClose: () => void;
+  tapDirection: TapCountDirection;
+  onChangeTapDirection: (dir: TapCountDirection) => void;
+  onReset: () => void;
+  extraContent?: React.ReactNode;
+  onDelete?: () => void;
+}
+
+const CounterMenuButton: React.FC<CounterMenuButtonProps> = ({
+  menuId,
+  label,
+  isOpen,
+  onToggle,
+  onClose,
+  tapDirection,
+  onChangeTapDirection,
+  onReset,
+  extraContent,
+  onDelete,
+}) => {
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onPointerDown = (e: MouseEvent | TouchEvent) => {
+      if (wrapRef.current && e.target instanceof Node && !wrapRef.current.contains(e.target)) {
+        onClose();
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('touchstart', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('touchstart', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isOpen, onClose]);
+
+  return (
+    <div ref={wrapRef} className="relative shrink-0">
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={isOpen}
+        aria-haspopup="menu"
+        aria-controls={`counter-menu-${menuId}`}
+        aria-label={`${label} options`}
+        title={`${label} options`}
+        className={`w-6 h-6 flex items-center justify-center rounded-md transition-colors cursor-pointer ${
+          isOpen
+            ? 'bg-[#0F5C6E]/12 text-[#0F5C6E] dark:bg-sky-400/15 dark:text-sky-300'
+            : 'text-slate-400 hover:text-slate-800 hover:bg-slate-100 dark:hover:text-slate-100 dark:hover:bg-slate-800'
+        }`}
+      >
+        <MoreVertical className="w-3.5 h-3.5" />
+      </button>
+
+      {isOpen && (
+        <div
+          id={`counter-menu-${menuId}`}
+          role="menu"
+          className="absolute right-0 top-full mt-1 w-48 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1.5 z-40 text-xs"
+        >
+          {extraContent}
+
+          <div className="px-3 py-1.5">
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400 dark:text-slate-500 mb-1">
+              Collapsed Tap
+            </p>
+            <div className="grid grid-cols-2 gap-1 rounded-lg bg-slate-100 dark:bg-slate-800 p-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  onChangeTapDirection('up');
+                  onClose();
+                }}
+                className={`py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                  tapDirection !== 'down'
+                    ? 'bg-white dark:bg-slate-700 text-[#0F5C6E] dark:text-sky-300 shadow-xs'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                +1 Up
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onChangeTapDirection('down');
+                  onClose();
+                }}
+                className={`py-1 rounded-md text-[11px] font-semibold cursor-pointer ${
+                  tapDirection === 'down'
+                    ? 'bg-white dark:bg-slate-700 text-[#0F5C6E] dark:text-sky-300 shadow-xs'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                -1 Down
+              </button>
+            </div>
+          </div>
+
+          <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              onClose();
+              onReset();
+            }}
+            className="w-full px-3 py-1.5 text-left text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+            <span>Reset Counter</span>
+          </button>
+
+          {onDelete && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                onClose();
+                onDelete();
+              }}
+              className="w-full px-3 py-1.5 text-left text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center gap-2 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Delete Counter</span>
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
+export interface CollapsedCountersStripProps {
+  counters: CounterState;
+  layout?: 'vertical' | 'horizontal';
+  onStepRow: (delta: number) => void;
+  onStepStitch: (delta: number) => void;
+  onCountersChange: (patch: Partial<CounterState>) => void;
+}
+
+export const CollapsedCountersStrip: React.FC<CollapsedCountersStripProps> = ({
+  counters,
+  layout = 'vertical',
+  onStepRow,
+  onStepStitch,
+  onCountersChange,
+}) => {
+  const rowDir = counters.rowTapDirection === 'down' ? -1 : 1;
+  const stitchDir = counters.stitchTapDirection === 'down' ? -1 : 1;
+  const repeatDir = counters.repeatTapDirection === 'down' ? -1 : 1;
+  const extraCounters = counters.extraCounters || [];
+
+  const handleTapRepeat = () => {
+    onCountersChange({ repeatCount: Math.max(0, counters.repeatCount + repeatDir) });
+  };
+
+  const handleTapExtra = (ec: ExtraCounterItem) => {
+    const dir = ec.tapDirection === 'down' ? -1 : 1;
+    onCountersChange({
+      extraCounters: extraCounters.map((item) =>
+        item.id === ec.id ? { ...item, count: Math.max(0, item.count + dir) } : item
+      ),
+    });
+  };
+
+  return (
+    <div
+      className={
+        layout === 'horizontal'
+          ? 'flex flex-wrap items-stretch gap-1.5 p-2'
+          : 'flex flex-col items-stretch gap-1.5 p-1.5'
+      }
+    >
+      <button
+        type="button"
+        onClick={() => onStepRow(rowDir)}
+        title={`Row — click to ${rowDir > 0 ? 'add 1' : 'subtract 1'}`}
+        className={`rounded-xl border border-[#0F5C6E]/35 bg-[#0F5C6E]/8 hover:bg-[#0F5C6E]/15 dark:border-sky-400/35 dark:bg-sky-400/12 dark:hover:bg-sky-400/20 px-2 py-2 flex flex-col items-center justify-center transition active:scale-[0.97] cursor-pointer ${
+          layout === 'horizontal' ? 'min-w-[58px] flex-1' : 'w-full'
+        }`}
+      >
+        <span className="text-[10px] font-semibold uppercase tracking-wide text-[#0F5C6E] dark:text-sky-300 leading-none">
+          Row {rowDir > 0 ? '↑' : '↓'}
+        </span>
+        <span className="mt-1 text-xl font-bold font-mono-tabular text-slate-900 dark:text-white leading-none">
+          {counters.rowCount}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => onStepStitch(stitchDir)}
+        title={`Stitch — click to ${stitchDir > 0 ? 'add 1' : 'subtract 1'}`}
+        className={`rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800/80 dark:hover:bg-slate-800 px-2 py-1.5 flex flex-col items-center justify-center transition active:scale-[0.97] cursor-pointer ${
+          layout === 'horizontal' ? 'min-w-[54px] flex-1' : 'w-full'
+        }`}
+      >
+        <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400 leading-none">
+          St {stitchDir > 0 ? '↑' : '↓'}
+        </span>
+        <span className="mt-1 text-lg font-bold font-mono-tabular text-slate-900 dark:text-white leading-none">
+          {counters.stitchCount}
+        </span>
+      </button>
+
+      <button
+        type="button"
+        onClick={handleTapRepeat}
+        title={`${counters.repeatLabel || 'Repeat'} — click to ${repeatDir > 0 ? 'add 1' : 'subtract 1'}`}
+        className={`rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 hover:bg-slate-100 dark:bg-slate-800/80 dark:hover:bg-slate-800 px-2 py-1.5 flex flex-col items-center justify-center transition active:scale-[0.97] cursor-pointer ${
+          layout === 'horizontal' ? 'min-w-[54px] flex-1' : 'w-full'
+        }`}
+      >
+        <span className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 leading-none truncate max-w-full">
+          {(counters.repeatLabel || 'Rep').slice(0, 6)} {repeatDir > 0 ? '↑' : '↓'}
+        </span>
+        <span className="mt-1 text-lg font-bold font-mono-tabular text-slate-900 dark:text-white leading-none">
+          {counters.repeatCount}
+        </span>
+      </button>
+
+      {extraCounters.map((ec) => {
+        const themeStyle =
+          EXTRA_COUNTER_COLORS.find((c) => c.id === ec.color) || EXTRA_COUNTER_COLORS[0];
+        const dir = ec.tapDirection === 'down' ? -1 : 1;
+        return (
+          <button
+            key={ec.id}
+            type="button"
+            onClick={() => handleTapExtra(ec)}
+            title={`${ec.label || 'Counter'} — click to ${dir > 0 ? 'add 1' : 'subtract 1'}`}
+            className={`rounded-xl border px-2 py-1.5 flex flex-col items-center justify-center transition active:scale-[0.97] cursor-pointer ${themeStyle.surfaceClass} ${
+              layout === 'horizontal' ? 'min-w-[54px] flex-1' : 'w-full'
+            }`}
+          >
+            <span
+              className={`text-[10px] font-semibold leading-none truncate max-w-full ${themeStyle.accentTextClass}`}
+            >
+              {(ec.label || 'Ext').slice(0, 6)} {dir > 0 ? '↑' : '↓'}
+            </span>
+            <span className="mt-1 text-lg font-bold font-mono-tabular text-slate-900 dark:text-white leading-none">
+              {ec.count}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+};
+
 export const CounterPanel: React.FC<CounterPanelProps> = ({
   counters,
   cursor,
   isCalibratingBox,
+  showCursorTuning: controlledShowTuning,
+  onToggleCursorTuning,
   onStartBoxCalibration,
   onStepRow,
   onStepStitch,
@@ -130,12 +402,34 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
   onCursorChange,
   onNudgeCursor,
 }) => {
-  const [showCursorTuning, setShowCursorTuning] = useState(false);
+  const [internalShowTuning, setInternalShowTuning] = useState(false);
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
+  const tuneSectionRef = useRef<HTMLDivElement>(null);
+
+  const showCursorTuning =
+    controlledShowTuning !== undefined ? controlledShowTuning : internalShowTuning;
+  const toggleCursorTuning = () => {
+    if (onToggleCursorTuning) {
+      onToggleCursorTuning();
+    } else {
+      setInternalShowTuning((v) => !v);
+    }
+  };
+
+  useEffect(() => {
+    if (!showCursorTuning) return;
+    const raf = window.requestAnimationFrame(() => {
+      tuneSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [showCursorTuning]);
 
   const extraCounters = counters.extraCounters || [];
   const tuningLocked = Boolean(cursor.tuningLocked);
   const bandWidthPercent = cursor.bandWidthPercent ?? 2.4;
+  const showCenterLine = cursor.showCenterLine !== false;
+  const lineOpacity = Math.max(0, Math.min(100, cursor.lineOpacity ?? 90));
 
   const rowProgress =
     counters.targetRows && counters.targetRows > 0
@@ -157,6 +451,8 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
       count: 0,
       target: null,
       color: nextColor,
+      showDescription: false,
+      tapDirection: 'up',
     };
     onCountersChange({ extraCounters: [...extraCounters, newItem] });
   };
@@ -239,7 +535,7 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
   return (
     <div className="@container divide-y divide-slate-200 dark:divide-slate-800">
       {/* Primary Row Counter */}
-      <section className="p-2.5 @[260px]:p-3">
+      <section className="p-2 @[260px]:p-2.5">
         <div className="flex items-center justify-between gap-1.5">
           <div className="flex items-baseline gap-1.5 min-w-0">
             <h2 className="text-xs font-semibold text-slate-900 dark:text-slate-100 shrink-0">Row</h2>
@@ -254,6 +550,7 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
             <input
               id="target-rows-input"
               type="number"
+              inputMode="numeric"
               min={1}
               placeholder="Goal"
               value={counters.targetRows ?? ''}
@@ -261,22 +558,23 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
                 const val = e.target.value ? Math.max(1, parseInt(e.target.value, 10) || 1) : null;
                 onCountersChange({ targetRows: val });
               }}
-              className="w-12 @[260px]:w-14 h-7 px-1.5 text-[11px] font-mono-tabular text-right rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0F5C6E]"
+              className="no-spinners w-12 @[260px]:w-14 h-6 px-1.5 text-[11px] font-mono-tabular text-right rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0F5C6E]"
               title="Optional target rows"
             />
-            <button
-              type="button"
-              onClick={() => {
+            <CounterMenuButton
+              menuId="row"
+              label="Row counter"
+              isOpen={openMenuId === 'row'}
+              onToggle={() => setOpenMenuId((cur) => (cur === 'row' ? null : 'row'))}
+              onClose={() => setOpenMenuId(null)}
+              tapDirection={counters.rowTapDirection ?? 'up'}
+              onChangeTapDirection={(dir) => onCountersChange({ rowTapDirection: dir })}
+              onReset={() => {
                 if (counters.rowCount !== 1) {
                   setPendingConfirm({ kind: 'reset-row' });
                 }
               }}
-              aria-label="Reset row counter to 1"
-              title="Reset row counter to 1"
-              className="w-7 h-7 flex items-center justify-center rounded-md text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-            </button>
+            />
           </div>
         </div>
 
@@ -285,19 +583,20 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
             type="button"
             onClick={() => onStepRow(-1)}
             aria-label="Decrease row count"
-            className="min-w-[38px] @[260px]:min-w-[44px] h-9 @[260px]:h-10 flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700 active:scale-[0.97] transition cursor-pointer"
+            className="w-8 @[260px]:w-9 h-8 @[260px]:h-9 flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700 active:scale-[0.97] transition cursor-pointer shrink-0"
           >
-            <Minus className="w-4 h-4" />
+            <Minus className="w-3.5 h-3.5" />
           </button>
 
           <div className="flex-1 flex items-center justify-center min-w-0">
             <input
               type="number"
+              inputMode="numeric"
               min={0}
               aria-label="Current row number"
               value={counters.rowCount}
               onChange={(e) => onCountersChange({ rowCount: Math.max(0, parseInt(e.target.value, 10) || 0) })}
-              className="w-full text-center text-2xl @[260px]:text-3xl leading-none font-bold font-mono-tabular text-slate-900 dark:text-white bg-transparent focus:outline-none"
+              className="no-spinners w-full text-center text-2xl @[260px]:text-3xl leading-none font-bold font-mono-tabular text-slate-900 dark:text-white bg-transparent focus:outline-none"
             />
           </div>
 
@@ -305,7 +604,7 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
             type="button"
             onClick={() => onStepRow(1)}
             aria-label="Increase row count"
-            className="min-w-[44px] @[260px]:min-w-[54px] h-9 @[260px]:h-10 px-2.5 flex items-center justify-center rounded-lg bg-[#0F5C6E] hover:bg-[#0D4B59] text-white font-semibold active:scale-[0.97] transition cursor-pointer shadow-xs"
+            className="min-w-[54px] @[260px]:min-w-[74px] h-10 @[260px]:h-11 px-3 flex items-center justify-center rounded-lg bg-[#0F5C6E] hover:bg-[#0D4B59] text-white font-semibold active:scale-[0.97] transition cursor-pointer shadow-xs shrink-0"
           >
             <Plus className="w-5 h-5" />
           </button>
@@ -320,12 +619,12 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
           </div>
         )}
 
-        <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5">
+        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5">
           <button
             type="button"
             onClick={() => onCursorChange({ linkRowToCursor: !cursor.linkRowToCursor })}
             aria-pressed={cursor.linkRowToCursor}
-            className={`inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+            className={`inline-flex items-center gap-1 h-6 px-2 rounded-md text-[11px] font-medium border transition-colors cursor-pointer whitespace-nowrap ${
               cursor.linkRowToCursor
                 ? 'border-[#0F5C6E]/30 bg-[#0F5C6E]/10 text-[#0F5C6E] dark:border-sky-400/30 dark:bg-sky-400/15 dark:text-sky-300'
                 : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-400'
@@ -367,34 +666,36 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
         </div>
       </section>
 
-      {/* Stitch & Repeat Counters — always 2-up side-by-side to keep height compact */}
-      <section className="p-2.5 @[260px]:p-3 grid grid-cols-2 gap-2">
+      {/* Stitch & Repeat Counters — 2-up compact grid with larger + buttons */}
+      <section className="p-2 @[260px]:p-2.5 grid grid-cols-2 gap-2">
         <div className="min-w-0">
           <div className="flex items-center justify-between gap-1">
             <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-300 truncate">
               Stitch
             </span>
-            <button
-              type="button"
-              onClick={() => {
+            <CounterMenuButton
+              menuId="stitch"
+              label="Stitch counter"
+              isOpen={openMenuId === 'stitch'}
+              onToggle={() => setOpenMenuId((cur) => (cur === 'stitch' ? null : 'stitch'))}
+              onClose={() => setOpenMenuId(null)}
+              tapDirection={counters.stitchTapDirection ?? 'up'}
+              onChangeTapDirection={(dir) => onCountersChange({ stitchTapDirection: dir })}
+              onReset={() => {
                 if (counters.stitchCount !== 1) {
                   setPendingConfirm({ kind: 'reset-stitch' });
                 }
               }}
-              aria-label="Reset stitch counter"
-              className="w-6 h-6 flex items-center justify-center rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer shrink-0"
-            >
-              <RotateCcw className="w-3 h-3" />
-            </button>
+            />
           </div>
-          <div className="mt-1 flex items-center gap-1 @[230px]:gap-1.5">
+          <div className="mt-1 flex items-center gap-1">
             <button
               type="button"
               onClick={() => onStepStitch(-1)}
               aria-label="Decrease stitch count"
-              className="w-7 @[230px]:w-8 h-8 flex items-center justify-center rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer shrink-0"
+              className="w-6 @[230px]:w-7 h-7 flex items-center justify-center rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer shrink-0"
             >
-              <Minus className="w-3.5 h-3.5" />
+              <Minus className="w-3 h-3" />
             </button>
             <span className="flex-1 min-w-0 text-center text-base @[230px]:text-lg font-bold font-mono-tabular text-slate-900 dark:text-white truncate">
               {counters.stitchCount}
@@ -403,9 +704,9 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
               type="button"
               onClick={() => onStepStitch(1)}
               aria-label="Increase stitch count"
-              className="w-7 @[230px]:w-8 h-8 flex items-center justify-center rounded-md bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-slate-200 cursor-pointer shrink-0"
+              className="w-9 @[230px]:w-11 h-9 flex items-center justify-center rounded-md bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-slate-200 cursor-pointer shrink-0"
             >
-              <Plus className="w-3.5 h-3.5" />
+              <Plus className="w-4 h-4" />
             </button>
           </div>
           <button
@@ -431,27 +732,29 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
               onChange={(e) => onCountersChange({ repeatLabel: e.target.value })}
               className="w-full min-w-0 text-[11px] font-semibold text-slate-700 dark:text-slate-300 bg-transparent border-b border-transparent focus:border-slate-300 dark:focus:border-slate-600 focus:outline-none truncate"
             />
-            <button
-              type="button"
-              onClick={() => {
+            <CounterMenuButton
+              menuId="repeat"
+              label="Repeat counter"
+              isOpen={openMenuId === 'repeat'}
+              onToggle={() => setOpenMenuId((cur) => (cur === 'repeat' ? null : 'repeat'))}
+              onClose={() => setOpenMenuId(null)}
+              tapDirection={counters.repeatTapDirection ?? 'up'}
+              onChangeTapDirection={(dir) => onCountersChange({ repeatTapDirection: dir })}
+              onReset={() => {
                 if (counters.repeatCount !== 1) {
                   setPendingConfirm({ kind: 'reset-repeat' });
                 }
               }}
-              aria-label="Reset repeat counter"
-              className="w-6 h-6 flex items-center justify-center rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer shrink-0"
-            >
-              <RotateCcw className="w-3 h-3" />
-            </button>
+            />
           </div>
-          <div className="mt-1 flex items-center gap-1 @[230px]:gap-1.5">
+          <div className="mt-1 flex items-center gap-1">
             <button
               type="button"
               onClick={() => onCountersChange({ repeatCount: Math.max(0, counters.repeatCount - 1) })}
               aria-label="Decrease repeat count"
-              className="w-7 @[230px]:w-8 h-8 flex items-center justify-center rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer shrink-0"
+              className="w-6 @[230px]:w-7 h-7 flex items-center justify-center rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer shrink-0"
             >
-              <Minus className="w-3.5 h-3.5" />
+              <Minus className="w-3 h-3" />
             </button>
             <span className="flex-1 min-w-0 text-center text-base @[230px]:text-lg font-bold font-mono-tabular text-slate-900 dark:text-white truncate">
               {counters.repeatCount}
@@ -460,15 +763,16 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
               type="button"
               onClick={() => onCountersChange({ repeatCount: counters.repeatCount + 1 })}
               aria-label="Increase repeat count"
-              className="w-7 @[230px]:w-8 h-8 flex items-center justify-center rounded-md border border-slate-300 dark:border-slate-600 bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer shrink-0"
+              className="w-9 @[230px]:w-11 h-9 flex items-center justify-center rounded-md border border-slate-300 dark:border-slate-600 bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white hover:bg-slate-200 dark:hover:bg-slate-700 cursor-pointer shrink-0"
             >
-              <Plus className="w-3.5 h-3.5" />
+              <Plus className="w-4 h-4" />
             </button>
           </div>
           <div className="mt-1.5 h-6 flex items-center justify-between gap-1 text-[10px] text-slate-500 dark:text-slate-400">
             <span>Target</span>
             <input
               type="number"
+              inputMode="numeric"
               min={1}
               placeholder="—"
               aria-label="Repeat target"
@@ -478,14 +782,14 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
                   repeatTarget: e.target.value ? Math.max(1, parseInt(e.target.value, 10) || 1) : null,
                 })
               }
-              className="w-10 text-right font-mono-tabular bg-transparent border-b border-slate-200 dark:border-slate-700 focus:outline-none focus:border-[#0F5C6E]"
+              className="no-spinners w-10 text-right font-mono-tabular bg-transparent border-b border-slate-200 dark:border-slate-700 focus:outline-none focus:border-[#0F5C6E]"
             />
           </div>
         </div>
       </section>
 
-      {/* Extra Custom Counters (up to 5) */}
-      <section className="p-2.5 @[260px]:p-3 space-y-1.5">
+      {/* Extra Custom Counters (up to 5) — Condensed card + top-right dropdown menu */}
+      <section className="p-2 @[260px]:p-2.5 space-y-1.5">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-baseline gap-1.5 min-w-0">
             <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
@@ -515,13 +819,15 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
             {extraCounters.map((ec) => {
               const themeStyle =
                 EXTRA_COUNTER_COLORS.find((c) => c.id === ec.color) || EXTRA_COUNTER_COLORS[0];
+              const isDescVisible = ec.showDescription ?? Boolean(ec.description);
 
               return (
                 <div
                   key={ec.id}
-                  className={`rounded-lg border p-2 space-y-1.5 ${themeStyle.surfaceClass}`}
+                  className={`rounded-lg border px-2 py-1.5 space-y-1 ${themeStyle.surfaceClass}`}
                 >
                   <div className="flex items-center justify-between gap-1.5">
+                    <span className={`w-2 h-2 rounded-full shrink-0 ${themeStyle.dotClass}`} aria-hidden="true" />
                     <input
                       type="text"
                       value={ec.label}
@@ -531,37 +837,89 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
                       aria-label="Extra counter title"
                       className={`flex-1 min-w-0 text-xs font-bold bg-transparent border-b border-transparent focus:border-slate-300 dark:focus:border-slate-600 focus:outline-none truncate ${themeStyle.accentTextClass}`}
                     />
-                    <div className="flex items-center gap-0.5 shrink-0">
-                      {EXTRA_COUNTER_COLORS.map((swatch) => (
-                        <button
-                          key={swatch.id}
-                          type="button"
-                          onClick={() => updateExtraCounter(ec.id, { color: swatch.id })}
-                          aria-label={`Set ${ec.label} color to ${swatch.label}`}
-                          aria-pressed={ec.color === swatch.id}
-                          className={`w-3.5 h-3.5 rounded-full flex items-center justify-center cursor-pointer ${
-                            ec.color === swatch.id
-                              ? 'ring-1 ring-slate-900 dark:ring-white ring-offset-1 dark:ring-offset-slate-900'
-                              : 'opacity-70 hover:opacity-100'
-                          }`}
-                        >
-                          <span className={`w-2.5 h-2.5 rounded-full ${swatch.dotClass}`} />
-                        </button>
-                      ))}
-                    </div>
+                    <CounterMenuButton
+                      menuId={ec.id}
+                      label={ec.label || 'Extra counter'}
+                      isOpen={openMenuId === ec.id}
+                      onToggle={() => setOpenMenuId((cur) => (cur === ec.id ? null : ec.id))}
+                      onClose={() => setOpenMenuId(null)}
+                      tapDirection={ec.tapDirection ?? 'up'}
+                      onChangeTapDirection={(dir) => updateExtraCounter(ec.id, { tapDirection: dir })}
+                      onReset={() => {
+                        if (ec.count !== 0) {
+                          setPendingConfirm({
+                            kind: 'reset-extra',
+                            id: ec.id,
+                            label: ec.label || 'Counter',
+                            count: ec.count,
+                          });
+                        }
+                      }}
+                      onDelete={() =>
+                        setPendingConfirm({
+                          kind: 'delete-extra',
+                          id: ec.id,
+                          label: ec.label || 'Counter',
+                        })
+                      }
+                      extraContent={
+                        <>
+                          <div className="px-3 py-1.5">
+                            <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400 dark:text-slate-500 mb-1.5">
+                              Color
+                            </p>
+                            <div className="flex items-center gap-1.5">
+                              {EXTRA_COUNTER_COLORS.map((swatch) => (
+                                <button
+                                  key={swatch.id}
+                                  type="button"
+                                  onClick={() => updateExtraCounter(ec.id, { color: swatch.id })}
+                                  aria-label={`Set ${ec.label} color to ${swatch.label}`}
+                                  aria-pressed={ec.color === swatch.id}
+                                  className={`w-5 h-5 rounded-full flex items-center justify-center cursor-pointer ${
+                                    ec.color === swatch.id
+                                      ? 'ring-2 ring-slate-900 dark:ring-white ring-offset-1 dark:ring-offset-slate-900'
+                                      : 'opacity-75 hover:opacity-100'
+                                  }`}
+                                >
+                                  <span className={`w-3.5 h-3.5 rounded-full ${swatch.dotClass}`} />
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              updateExtraCounter(ec.id, { showDescription: !isDescVisible });
+                              setOpenMenuId(null);
+                            }}
+                            className="w-full px-3 py-1.5 text-left text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                          >
+                            <FileText className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                            <span>{isDescVisible ? 'Hide Description' : 'Show Description'}</span>
+                          </button>
+
+                          <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                        </>
+                      }
+                    />
                   </div>
 
-                  <input
-                    type="text"
-                    value={ec.description}
-                    maxLength={160}
-                    onChange={(e) => updateExtraCounter(ec.id, { description: e.target.value })}
-                    placeholder="Notes (e.g. Dec every 4th row)"
-                    aria-label="Extra counter description"
-                    className="w-full h-6 px-2 rounded-md border border-slate-200/80 dark:border-slate-700/80 bg-white/80 dark:bg-slate-900/70 text-[11px] text-slate-700 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:border-[#0F5C6E]"
-                  />
+                  {isDescVisible && (
+                    <input
+                      type="text"
+                      value={ec.description}
+                      maxLength={160}
+                      onChange={(e) => updateExtraCounter(ec.id, { description: e.target.value })}
+                      placeholder="Notes (e.g. Dec every 4th row)"
+                      aria-label="Extra counter description"
+                      className="w-full h-6 px-2 rounded-md border border-slate-200/80 dark:border-slate-700/80 bg-white/80 dark:bg-slate-900/70 text-[11px] text-slate-700 dark:text-slate-200 placeholder:text-slate-400 focus:outline-none focus:border-[#0F5C6E]"
+                    />
+                  )}
 
-                  <div className="flex items-center gap-1">
+                  <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => updateExtraCounter(ec.id, { count: Math.max(0, ec.count - 1) })}
@@ -573,6 +931,7 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
 
                     <input
                       type="number"
+                      inputMode="numeric"
                       min={0}
                       value={ec.count}
                       onChange={(e) =>
@@ -581,51 +940,16 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
                         })
                       }
                       aria-label={`${ec.label} value`}
-                      className="w-10 flex-1 min-w-0 text-center text-base font-bold font-mono-tabular text-slate-900 dark:text-white bg-transparent focus:outline-none"
+                      className="no-spinners w-10 flex-1 min-w-0 text-center text-lg font-bold font-mono-tabular text-slate-900 dark:text-white bg-transparent focus:outline-none"
                     />
 
                     <button
                       type="button"
                       onClick={() => updateExtraCounter(ec.id, { count: ec.count + 1 })}
                       aria-label={`Increase ${ec.label}`}
-                      className={`w-8 h-7 flex items-center justify-center rounded-md font-semibold cursor-pointer shrink-0 ${themeStyle.plusBtnClass}`}
+                      className={`w-12 @[260px]:w-16 h-9 flex items-center justify-center rounded-md font-semibold cursor-pointer shrink-0 ${themeStyle.plusBtnClass}`}
                     >
-                      <Plus className="w-3.5 h-3.5" />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (ec.count !== 0) {
-                          setPendingConfirm({
-                            kind: 'reset-extra',
-                            id: ec.id,
-                            label: ec.label || 'Counter',
-                            count: ec.count,
-                          });
-                        }
-                      }}
-                      title={`Reset ${ec.label}`}
-                      aria-label={`Reset ${ec.label}`}
-                      className="w-7 h-7 flex items-center justify-center rounded-md text-slate-500 hover:text-slate-900 hover:bg-white/80 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800 cursor-pointer shrink-0"
-                    >
-                      <RotateCcw className="w-3 h-3" />
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setPendingConfirm({
-                          kind: 'delete-extra',
-                          id: ec.id,
-                          label: ec.label || 'Counter',
-                        })
-                      }
-                      title={`Delete ${ec.label}`}
-                      aria-label={`Delete ${ec.label}`}
-                      className="w-7 h-7 flex items-center justify-center rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/50 cursor-pointer shrink-0"
-                    >
-                      <Trash2 className="w-3 h-3" />
+                      <Plus className="w-4 h-4" />
                     </button>
                   </div>
                 </div>
@@ -636,7 +960,7 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
       </section>
 
       {/* Cursor Fine Nudge & Appearance */}
-      <section className="p-2.5 @[260px]:p-3">
+      <section className="p-2 @[260px]:p-2.5">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-baseline gap-1.5 min-w-0">
             <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
@@ -649,9 +973,13 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
 
           <button
             type="button"
-            onClick={() => setShowCursorTuning((v) => !v)}
+            onClick={toggleCursorTuning}
             aria-expanded={showCursorTuning}
-            className="inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11px] font-medium border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+            className={`inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11px] font-medium border transition-colors cursor-pointer shrink-0 ${
+              showCursorTuning
+                ? 'border-[#0F5C6E] bg-[#0F5C6E] text-white'
+                : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+            }`}
           >
             <SlidersHorizontal className="w-3 h-3" aria-hidden="true" />
             <span>Tune</span>
@@ -699,7 +1027,10 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
         </div>
 
         {showCursorTuning && (
-          <div className="mt-2.5 pt-2.5 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+          <div
+            ref={tuneSectionRef}
+            className="mt-2.5 pt-2.5 border-t border-slate-200 dark:border-slate-800 space-y-2.5"
+          >
             {/* Calibration Box & Tuning Lock Header */}
             <div className="flex items-center justify-between gap-1.5">
               <button
@@ -759,6 +1090,50 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
               </div>
             </div>
 
+            {/* Center Line Visibility & Opacity */}
+            <div className="space-y-1.5 rounded-lg border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] text-slate-600 dark:text-slate-400">Center Line</span>
+                <button
+                  type="button"
+                  onClick={() => onCursorChange({ showCenterLine: !showCenterLine })}
+                  aria-pressed={showCenterLine}
+                  className={`inline-flex items-center gap-1 h-6 px-2 rounded-md border text-[11px] font-medium cursor-pointer ${
+                    showCenterLine
+                      ? 'border-[#0F5C6E]/35 bg-[#0F5C6E]/10 text-[#0F5C6E] dark:border-sky-400/35 dark:bg-sky-400/15 dark:text-sky-300'
+                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {showCenterLine ? (
+                    <Eye className="w-3 h-3" aria-hidden="true" />
+                  ) : (
+                    <EyeOff className="w-3 h-3" aria-hidden="true" />
+                  )}
+                  <span>{showCenterLine ? 'Line + Highlight' : 'Highlight Only'}</span>
+                </button>
+              </div>
+
+              <div className={!showCenterLine ? 'opacity-50' : ''}>
+                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-400">
+                  <label htmlFor="tune-line-opacity">Line Opacity</label>
+                  <span className="font-mono-tabular text-[11px] font-semibold text-slate-800 dark:text-slate-200">
+                    {lineOpacity}%
+                  </span>
+                </div>
+                <input
+                  id="tune-line-opacity"
+                  type="range"
+                  min={0}
+                  max={100}
+                  step={5}
+                  disabled={!showCenterLine}
+                  value={lineOpacity}
+                  onChange={(e) => onCursorChange({ lineOpacity: parseInt(e.target.value, 10) })}
+                  className="mt-0.5 w-full accent-[#0F5C6E] disabled:cursor-not-allowed"
+                />
+              </div>
+            </div>
+
             {/* Row Step Distance (%) */}
             <div className={tuningLocked ? 'opacity-55' : ''}>
               <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-400">
@@ -778,7 +1153,7 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
                         onCursorChange({ stepYPercent: clampTunePercent(val, 0.1, 50) });
                       }
                     }}
-                    className="w-14 h-6 px-1 text-right text-[11px] font-mono-tabular rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#0F5C6E]"
+                    className="no-spinners w-14 h-6 px-1 text-right text-[11px] font-mono-tabular rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#0F5C6E]"
                   />
                   <span className="font-mono-tabular text-[10px]">%</span>
                 </div>
@@ -814,7 +1189,7 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
                         onCursorChange({ stepXPercent: clampTunePercent(val, 0.1, 50) });
                       }
                     }}
-                    className="w-14 h-6 px-1 text-right text-[11px] font-mono-tabular rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#0F5C6E]"
+                    className="no-spinners w-14 h-6 px-1 text-right text-[11px] font-mono-tabular rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#0F5C6E]"
                   />
                   <span className="font-mono-tabular text-[10px]">%</span>
                 </div>
@@ -850,7 +1225,7 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
                         onCursorChange({ bandHeightPercent: clampTunePercent(val, 0.2, 25) });
                       }
                     }}
-                    className="w-14 h-6 px-1 text-right text-[11px] font-mono-tabular rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#0F5C6E]"
+                    className="no-spinners w-14 h-6 px-1 text-right text-[11px] font-mono-tabular rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#0F5C6E]"
                   />
                   <span className="font-mono-tabular text-[10px]">%</span>
                 </div>
@@ -886,7 +1261,7 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
                         onCursorChange({ bandWidthPercent: clampTunePercent(val, 0.2, 25) });
                       }
                     }}
-                    className="w-14 h-6 px-1 text-right text-[11px] font-mono-tabular rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#0F5C6E]"
+                    className="no-spinners w-14 h-6 px-1 text-right text-[11px] font-mono-tabular rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#0F5C6E]"
                   />
                   <span className="font-mono-tabular text-[10px]">%</span>
                 </div>

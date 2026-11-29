@@ -5,16 +5,22 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-function loadBuildInfo(): { buildNumber: number; builtAt: string } {
+function loadBuildInfo(): { version: string; buildNumber: number; builtAt: string } {
   try {
     const raw = fs.readFileSync(path.resolve(__dirname, 'build-info.json'), 'utf8');
     const parsed = JSON.parse(raw);
+    const buildNumber = typeof parsed.buildNumber === 'number' ? parsed.buildNumber : 1;
+    const version =
+      typeof parsed.version === 'string' && /^\d+\.\d+\.\d+$/.test(parsed.version.trim())
+        ? parsed.version.trim()
+        : `1.0.${buildNumber}`;
     return {
-      buildNumber: typeof parsed.buildNumber === 'number' ? parsed.buildNumber : 1,
+      version,
+      buildNumber,
       builtAt: typeof parsed.builtAt === 'string' ? parsed.builtAt : '',
     };
   } catch {
-    return { buildNumber: 1, builtAt: '' };
+    return { version: '1.0.1', buildNumber: 1, builtAt: '' };
   }
 }
 
@@ -22,7 +28,8 @@ export default defineConfig(() => {
   const buildInfo = loadBuildInfo();
   return {
     define: {
-      __APP_BUILD__: JSON.stringify(buildInfo.buildNumber),
+      __APP_BUILD__: JSON.stringify(buildInfo.version),
+      __APP_BUILD_NUMBER__: JSON.stringify(buildInfo.buildNumber),
       __APP_BUILD_TIME__: JSON.stringify(buildInfo.builtAt),
     },
     plugins: [

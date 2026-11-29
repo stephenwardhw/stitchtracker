@@ -44,22 +44,22 @@ const TUTORIAL_STEPS: TutorialStep[] = [
           'Click Create Grid to build a custom stitch grid, upload knitting images or pick symbols, paint cells by clicking or dragging, and choose Private or Public visibility. Any custom grid pattern you own can be reopened and modified later with Edit Grid in the Pattern Library or canvas toolbar.',
       },
       {
-        heading: 'Crop, Capture, Straighten & Pick Thumbnails (Images & PDFs)',
+        heading: 'Crop, Straighten, Capture & PDF Page Thumbnails',
         detail:
-          'On uploaded images or PDFs, click Crop in the canvas toolbar (or Crop Borders / Crop Pages in the Pattern Library) to trim margins and borders on individual pages—or switch to Straighten Line and draw a line along a tilted chart edge to level it horizontally. Click Capture (or Capture Clip) to select any portion of the current image or PDF page and save it as a brand-new pattern entry, or click Thumb to pick a square pattern thumbnail.',
+          'On uploaded images or PDFs, click Crop to trim borders on individual pages or switch to Straighten Line to level tilted charts horizontally. Click Capture to turn a clipped region into a new pattern, click Thumb to pick a square cover or PDF Page Thumbnail for quick switching, or click Pin P# in the PDF bar to pin the current page right onto the Quick-Switch toolbar.',
       },
       {
-        heading: 'Responsive Top Bar Menu',
+        heading: 'UI Display Scaling & Responsive Menu',
         detail:
-          'On narrower screens, any top bar buttons (Import File, Create Grid, Tutorial, Low Light, Admin, or Account) that do not fit automatically move into the Menu dropdown.',
+          'Adjust button, counter, and text size anytime using Size in the top bar (or inside the Account modal) between 75% and 135%. On narrower screens, any top-bar buttons that do not fit automatically move into Menu.',
       },
       {
-        heading: 'Zoom, Navigate Pages & Lock Cursors',
+        heading: 'Zoom, Drop Pin & Freehand Scribbles',
         detail:
-          'Use the canvas toolbar to zoom in or out, page through multi-page PDFs, drag anywhere along the horizontal row line or vertical stitch line to reposition them, and toggle Lock whenever you want to keep cursor lines safely in place.',
+          'Zoom smoothly, drag anywhere along row or stitch lines to reposition them, drop a movable Place Pin anywhere on your pattern to hold your spot, or toggle Draw to sketch freehand ink notes right over the chart (saved automatically and included in exported PDFs, with Undo and Clear Scribbles).',
       },
     ],
-    tip: 'Click your current pattern name in the top bar anytime to search the Pattern Library, crop or straighten images, toggle Public/Private visibility, or edit saved grid patterns.',
+    tip: 'Click your current pattern name in the top bar anytime to search the Pattern Library, crop or straighten pages, toggle Public/Private visibility, or edit saved grid patterns.',
   },
   {
     id: 'counters',
@@ -68,27 +68,27 @@ const TUTORIAL_STEPS: TutorialStep[] = [
     icon: <Hash className="w-5 h-5 text-[#0F5C6E] dark:text-sky-400" />,
     points: [
       {
-        heading: 'Row & Stitch Tracking',
+        heading: 'Compact Counter Cards & Options Menu',
         detail:
-          'Tap + / - (or use keyboard Arrow Up/Down for rows and Left/Right to nudge the stitch line). Drag anywhere along the row or stitch line on the chart, or toggle Move Row Line / Link line to advance cursors automatically.',
+          'Use the large + button and compact - button (or keyboard Up/Down/Left/Right) to count stitches and rows. Open the ⋮ menu at the top right of any counter to reset it, delete it, pick colors, show/hide descriptions, or set its Collapsed Tap direction (+1 Up or -1 Down).',
       },
       {
-        heading: 'Bottom → Top vs Top → Bottom',
+        heading: 'Collapsible Counters Strip',
         detail:
-          'Switch row direction to Bottom → Top for traditional charted motifs or Top → Bottom for written PDF instructions.',
+          'Collapse the Counters panel with the chevron in its header to reclaim chart space while keeping compact clickable count tiles that step up or down per each counter’s menu setting.',
       },
       {
         heading: 'Up to 5 Extra Color-Coded Counters',
         detail:
-          'In the Extra Counters section, add up to 5 additional counters (for raglan increases, neckline shaping, or sleeve stripes). Pick a color swatch, add a title and description note, and use +, -, target, and reset.',
+          'Add up to 5 extra color-coded counters for raglan increases, neckline shaping, or sleeve stripes—each with optional targets and descriptions.',
       },
     ],
-    tip: 'Deleting or resetting non-empty counters, notes, or patterns always opens a confirmation prompt first so progress is never lost by accident.',
+    tip: 'Deleting or resetting non-empty counters, clearing scribbles, or removing notes/patterns always prompts for confirmation first so progress is never lost by accident.',
   },
   {
     id: 'calibration',
-    title: '3. Grid Box Calibration & Manual Tuning',
-    summary: 'Measure exact stitch and row distances straight off your chart with one box.',
+    title: '3. Grid Box Calibration & Line Styling',
+    summary: 'Measure stitch and row distances off your chart and customize indicator opacity.',
     icon: <Grid className="w-5 h-5 text-[#0F5C6E] dark:text-sky-400" />,
     points: [
       {
@@ -97,62 +97,62 @@ const TUTORIAL_STEPS: TutorialStep[] = [
           'Open Tune in the Counter Panel and click Grid Box Calibrate (or Calibrate Grid in the canvas toolbar). Drag a rectangle over a grid area of your chart, then type the number of Rows and Columns inside that box.',
       },
       {
-        heading: 'Auto-Calculated Step & Band Sizes',
+        heading: 'Line Opacity & Highlight-Only Mode',
         detail:
-          'Rowline shows live preview grid lines inside your box so you can verify alignment, then divides box height by rows and box width by columns to set Row Step %, Stitch Step %, Highlight Band Height %, and Stitch Indicator Width %.',
+          'Inside Tune, drag the Line Opacity slider (0%–100%) to soften center lines over dense symbols, or toggle Line + Highlight to Highlight Only to hide the center lines completely while keeping the tinted highlight bands and drag handles.',
       },
       {
         heading: 'Manual Typing & Calibration Lock',
         detail:
-          'Fine-tune any percentage using either the sliders or by typing exact decimal numbers (e.g. 2.45%). When everything lines up perfectly, click the Lock icon in the Tune header to lock calibration settings.',
+          'Fine-tune any percentage using sliders or exact decimal inputs, and toggle Lock Calibration when everything lines up so calibration stays put.',
       },
     ],
-    tip: 'Both the horizontal Row indicator and vertical Stitch indicator include tinted bands with crisp borders whose thickness can be tuned independently.',
+    tip: 'All workspace layout choices—theme, UI size scale, collapsed panels, Tune visibility, and marker toggles—are automatically saved to your account and restored on your next login.',
   },
   {
     id: 'notes',
     title: '4. Margin Notes & Annotated PDF Export',
-    summary: 'Pin notes right onto chart stitches or rows and view them directly beside the pattern.',
+    summary: 'Pin notes right onto chart stitches or rows, collapse notes into icons, and export PDFs.',
     icon: <MessageSquareText className="w-5 h-5 text-[#0F5C6E] dark:text-sky-400" />,
     points: [
       {
-        heading: 'Pinning Notes to Your Cursor',
+        heading: 'Pinning Notes & Collapsible Icon Strip',
         detail:
-          'Place the crosshair over a cable crossing or yarn change (drag anywhere along the row/stitch lines, drag the crosshair, or enable Tap to Place), write your note, and click Add Note. Notes appear directly to the right of your pattern image.',
+          'Place the cursor over a cable crossing or yarn change, type your note, and click Add Note. Collapse the Notes panel anytime to shrink notes down to numbered icons—click any icon to read the full note text in a quick popup and jump the cursor right to it.',
       },
       {
         heading: 'Jumping Between Pattern & Notes',
         detail:
-          'Click any numbered marker on the pattern to highlight that note and focus it in the Pattern Notes panel, or click the crosshair icon on a note card to jump the cursor straight back to that spot.',
+          'Click any numbered marker on the pattern to highlight that note and focus it in the Pattern Notes panel, or click the crosshair icon on a note card to jump straight back to that spot.',
       },
       {
-        heading: 'Export PDF with Custom Filename',
+        heading: 'Export PDF with Notes & Scribbles',
         detail:
-          'Click Export PDF to choose a custom output filename and generate a PDF that places a dedicated Pattern Notes margin column right beside your pattern pages.',
+          'Click Export PDF to choose a custom filename and generate a PDF that preserves your side margin notes as well as any freehand drawings made on your pages.',
       },
     ],
     tip: 'Toggle Markers off on the toolbar anytime you want an unobstructed view of dense symbols.',
   },
   {
     id: 'sync',
-    title: '5. Cross-Device Auto-Save, Sharing & Offline',
-    summary: 'Keep progress synced across desktop, tablet, and phone, even when yarn spots go offline.',
+    title: '5. Persistent Sessions, Auto-Save & Sharing',
+    summary: 'Stay signed in across reloads, sync settings and progress across devices, and work offline.',
     icon: <Users className="w-5 h-5 text-[#0F5C6E] dark:text-sky-400" />,
     points: [
       {
-        heading: 'Automatic Idle Sync & Local Offline Cache',
+        heading: 'Automatic Idle Sync, Saved Settings & Offline Cache',
         detail:
-          'Changes automatically cache locally on your device immediately and sync to the MySQL server about 2.5 seconds after you pause. If you lose Wi-Fi, Rowline keeps working offline and syncs once you reconnect.',
+          'Your session stays signed in until you click Sign Out. Changes cache locally immediately and sync to MySQL about 2.5 seconds after you pause—including counters, cursors, drawings, place pins, theme, UI size, and collapsed panel layout.',
       },
       {
         heading: 'Share Patterns & Public Library',
         detail:
-          'Open the Pattern Library to make a pattern Public for everyone or Share a private pattern with specific collaborators by username. Every knitter keeps their own independent row/stitch counts, cursor alignment, and margin notes.',
+          'Open the Pattern Library to make a pattern Public for everyone or Share a private pattern with specific collaborators by username. Every knitter keeps their own independent row/stitch counts, drawings, and margin notes.',
       },
       {
         heading: 'Install App & Account Security',
         detail:
-          'Install Rowline onto your home screen or desktop using the Install button, manage your password via your username button (or inside the top Menu on smaller screens), and manage accounts/password resets on /admin (for Administrators).',
+          'Install Rowline onto your home screen or desktop using Install, manage your password and UI Size inside your Account modal, and manage accounts on /admin (for Administrators).',
       },
     ],
     tip: 'On desktop browsers, the split workspace layout stays active all the way down to narrow 400px windows before switching to the compact mobile bar.',

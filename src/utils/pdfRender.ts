@@ -1,5 +1,7 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import type { ImageCropRect } from '../types/pattern';
+import { cropImageBufferToThumbnailDataUrl } from './thumbnail';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -60,4 +62,20 @@ export async function renderPdfPageToPngBuffer(
     }
     await loadingTask.destroy().catch(() => {});
   }
+}
+
+export async function renderPdfPageThumbnailDataUrl(
+  pdfData: ArrayBuffer,
+  pageNumber: number,
+  pageCrop?: ImageCropRect | null,
+  size = 160
+): Promise<string> {
+  const rendered = await renderPdfPageToPngBuffer(pdfData, pageNumber, 720, 1100);
+  const crop: ImageCropRect = pageCrop ?? {
+    xPercent: 0,
+    yPercent: 0,
+    widthPercent: 100,
+    heightPercent: 100,
+  };
+  return cropImageBufferToThumbnailDataUrl(rendered.buffer, rendered.mimeType, crop, size);
 }

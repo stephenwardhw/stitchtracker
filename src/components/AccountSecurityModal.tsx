@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { KeyRound, LogOut, ShieldCheck, User, X } from 'lucide-react';
+import { KeyRound, LogOut, Minus, Plus, ShieldCheck, Type, User, X } from 'lucide-react';
 import { AuthUser } from '../types/pattern';
 import { changeOwnPassword } from '../utils/api';
 
@@ -7,6 +7,8 @@ interface AccountSecurityModalProps {
   isOpen: boolean;
   currentUser: AuthUser;
   hasAdmin: boolean;
+  uiScale?: number;
+  onChangeUiScale?: (nextScale: number) => void;
   onClose: () => void;
   onUserUpdated: (user: AuthUser) => void;
   onOpenAdmin: () => void;
@@ -17,6 +19,8 @@ export const AccountSecurityModal: React.FC<AccountSecurityModalProps> = ({
   isOpen,
   currentUser,
   hasAdmin,
+  uiScale = 1,
+  onChangeUiScale,
   onClose,
   onUserUpdated,
   onOpenAdmin,
@@ -95,6 +99,67 @@ export const AccountSecurityModal: React.FC<AccountSecurityModalProps> = ({
         </div>
 
         <div className="flex-1 overflow-y-auto p-5 space-y-5">
+          {onChangeUiScale && (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-white">
+                  <Type className="w-4 h-4 text-[#0F5C6E] dark:text-sky-400" aria-hidden="true" />
+                  <span>UI Display Size</span>
+                </div>
+                <span className="text-xs font-mono-tabular font-bold text-[#0F5C6E] dark:text-sky-400">
+                  {Math.round(uiScale * 100)}%
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Scale buttons, counters, and labels up or down to match your screen size.
+              </p>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onChangeUiScale(Math.max(0.75, Number((uiScale - 0.05).toFixed(2))))}
+                  aria-label="Decrease UI size"
+                  className="w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                </button>
+                <input
+                  type="range"
+                  min={0.75}
+                  max={1.35}
+                  step={0.05}
+                  value={uiScale}
+                  onChange={(e) => onChangeUiScale(parseFloat(e.target.value))}
+                  aria-label="UI display size scale"
+                  className="flex-1 accent-[#0F5C6E]"
+                />
+                <button
+                  type="button"
+                  onClick={() => onChangeUiScale(Math.min(1.35, Number((uiScale + 0.05).toFixed(2))))}
+                  aria-label="Increase UI size"
+                  className="w-9 h-9 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 flex items-center justify-center hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <div className="flex items-center justify-between gap-1.5">
+                {[0.8, 0.9, 1.0, 1.15, 1.3].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => onChangeUiScale(preset)}
+                    className={`flex-1 py-1 rounded-lg text-[11px] font-mono-tabular font-semibold cursor-pointer ${
+                      Math.abs(uiScale - preset) < 0.02
+                        ? 'bg-[#0F5C6E] text-white'
+                        : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {Math.round(preset * 100)}%
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           {(currentUser.role === 'admin' || !hasAdmin) && (
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 p-4 flex items-center justify-between gap-3">
               <div className="min-w-0">

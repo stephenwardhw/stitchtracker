@@ -1,4 +1,5 @@
 export interface FormattedBuildInfo {
+  version: string;
   buildNumber: number;
   buildLabel: string;
   formattedTime: string;
@@ -6,7 +7,9 @@ export interface FormattedBuildInfo {
 }
 
 export function getFormattedBuildInfo(): FormattedBuildInfo {
-  const buildNumber = typeof __APP_BUILD__ === 'number' ? __APP_BUILD__ : 1;
+  const buildNumber = typeof __APP_BUILD_NUMBER__ === 'number' ? __APP_BUILD_NUMBER__ : 1;
+  const rawVersion = typeof __APP_BUILD__ === 'string' ? __APP_BUILD__.trim() : '';
+  const version = /^\d+\.\d+\.\d+$/.test(rawVersion) ? rawVersion : `1.0.${buildNumber}`;
   const isoTime = typeof __APP_BUILD_TIME__ === 'string' ? __APP_BUILD_TIME__ : '';
   let formattedTime = '';
 
@@ -23,8 +26,9 @@ export function getFormattedBuildInfo(): FormattedBuildInfo {
   }
 
   return {
+    version,
     buildNumber,
-    buildLabel: `b${buildNumber}`,
+    buildLabel: version,
     formattedTime,
     isoTime,
   };

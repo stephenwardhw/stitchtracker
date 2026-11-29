@@ -1,4 +1,4 @@
-import { PatternProject } from '../types/pattern';
+import { DEFAULT_USER_PREFERENCES, PatternProject, UserPreferences } from '../types/pattern';
 
 const DB_NAME = 'rowline-knitting-db-v2';
 const DB_VERSION = 1;
@@ -9,6 +9,42 @@ interface CachedProjectRecord {
   cacheKey: string; // `${userId}:${projectId}`
   userId: string;
   project: PatternProject;
+}
+
+export interface ParsedPinnedEntry {
+  canonical: string;
+  patternId: string;
+  pageNumber: number | null;
+}
+
+export function parsePinnedEntry(entry: string): ParsedPinnedEntry | null {
+  const trimmed = entry.trim();
+  if (!trimmed) return null;
+  const pageMatch = /^([a-zA-Z0-9_-]{4,80})#page=([1-9]\d{0,3})$/.exec(trimmed);
+  if (pageMatch) {
+    const pageNumber = parseInt(pageMatch[2], 10);
+    if (pageNumber < 1 || pageNumber > 2000) return null;
+    return {
+      canonical: `${pageMatch[1]}#page=${pageNumber}`,
+      patternId: pageMatch[1],
+      pageNumber,
+    };
+  }
+  if (/^[a-zA-Z0-9_-]{4,80}$/.test(trimmed)) {
+    return {
+      canonical: trimmed,
+      patternId: trimmed,
+      pageNumber: null,
+    };
+  }
+  return null;
+}
+
+export function formatPinnedEntry(patternId: string, pageNumber?: number | null): string {
+  if (typeof pageNumber === 'number' && Number.isFinite(pageNumber) && pageNumber >= 1) {
+    return `${patternId}#page=${Math.round(pageNumber)}`;
+  }
+  return patternId;
 }
 
 function openDB(): Promise<IDBDatabase> {
@@ -101,6 +137,53 @@ export function getStoredPinnedPatternIds(userId: string): string[] {
 export function setStoredPinnedPatternIds(userId: string, ids: string[]): void {
   try {
     localStorage.setItem(`rowline_pinned_patterns_${userId}`, JSON.stringify(ids));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function getStoredUserPreferences(userId: string): UserPreferences | null {
+  try {
+    const raw = localStorage.getItem(`rowline_prefs_${userId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<UserPreferences>;
+    return {
+      theme: parsed.theme === 'dark' ? 'dark' : parsed.theme === 'light' ? 'light' : DEFAULT_USER_PREFERENCES.theme,
+      uiScale:
+        typeof parsed.uiScale === 'number' && Number.isFinite(parsed.uiScale)
+          ? Math.max(0.75, Math.min(1.35, Number(parsed.uiScale.toFixed(2))))
+          : DEFAULT_USER_PREFERENCES.uiScale,
+      rightRailMode:
+        parsed.rightRailMode === 'notes'
+          ? 'notes'
+          : parsed.rightRailMode === 'counters'
+          ? 'counters'
+          : DEFAULT_USER_PREFERENCES.rightRailMode,
+      countersCollapsed:
+        typeof parsed.countersCollapsed === 'boolean'
+          ? parsed.countersCollapsed
+          : DEFAULT_USER_PREFERENCES.countersCollapsed,
+      notesCollapsed:
+        typeof parsed.notesCollapsed === 'boolean'
+          ? parsed.notesCollapsed
+          : DEFAULT_USER_PREFERENCES.notesCollapsed,
+      showCursorTuning:
+        typeof parsed.showCursorTuning === 'boolean'
+          ? parsed.showCursorTuning
+          : DEFAULT_USER_PREFERENCES.showCursorTuning,
+      showNoteMarkers:
+        typeof parsed.showNoteMarkers === 'boolean'
+          ? parsed.showNoteMarkers
+          : DEFAULT_USER_PREFERENCES.showNoteMarkers,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredUserPreferences(userId: string, preferences: UserPreferences): void {
+  try {
+    localStorage.setItem(`rowline_prefs_${userId}`, JSON.stringify(preferences));
   } catch {
     // ignore storage quota errors
   }

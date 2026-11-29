@@ -1,5 +1,5 @@
 import { PDFDocument, PDFPage, StandardFonts, rgb, PDFFont, degrees } from 'pdf-lib';
-import { PatternNote, PatternProject } from '../types/pattern';
+import { DrawingStroke, PatternNote, PatternProject } from '../types/pattern';
 import { cropImageBufferToPngBytes, isCropActive } from './thumbnail';
 import { renderPdfPageToPngBuffer } from './pdfRender';
 
@@ -73,6 +73,74 @@ function wrapText(text: string, font: PDFFont, fontSize: number, maxWidth: numbe
   }
 
   return lines.length > 0 ? lines : [''];
+}
+
+function parseHexColorToRgb(hex: string) {
+  const match = /^#([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})$/.exec(hex.trim());
+  if (!match) {
+    return rgb(0.93, 0.27, 0.27);
+  }
+  return rgb(
+    parseInt(match[1], 16) / 255,
+    parseInt(match[2], 16) / 255,
+    parseInt(match[3], 16) / 255
+  );
+}
+
+function drawStrokesOnPdfArea(
+  page: PDFPage,
+  areaX: number,
+  areaY: number,
+  areaWidth: number,
+  areaHeight: number,
+  strokes: DrawingStroke[]
+): void {
+  if (!strokes || strokes.length === 0) return;
+
+  for (const stroke of strokes) {
+    if (!stroke.points || stroke.points.length === 0) continue;
+    const color = parseHexColorToRgb(stroke.color);
+    const thickness = Math.max(0.8, (stroke.widthPercent / 100) * areaWidth);
+
+    if (stroke.points.length === 1) {
+      const pt = stroke.points[0];
+      page.drawCircle({
+        x: areaX + (pt.x / 100) * areaWidth,
+        y: areaY + (1 - pt.y / 100) * areaHeight,
+        size: thickness / 2,
+        color,
+      });
+      continue;
+    }
+
+    for (let i = 0; i < stroke.points.length - 1; i++) {
+      const a = stroke.points[i];
+      const b = stroke.points[i + 1];
+      const ax = areaX + (a.x / 100) * areaWidth;
+      const ay = areaY + (1 - a.y / 100) * areaHeight;
+      const bx = areaX + (b.x / 100) * areaWidth;
+      const by = areaY + (1 - b.y / 100) * areaHeight;
+      page.drawLine({
+        start: { x: ax, y: ay },
+        end: { x: bx, y: by },
+        thickness,
+        color,
+      });
+      page.drawCircle({
+        x: ax,
+        y: ay,
+        size: thickness / 2,
+        color,
+      });
+    }
+    const last = stroke.points[stroke.points.length - 1];
+    page.drawCircle({
+      x: areaX + (last.x / 100) * areaWidth,
+      y: areaY + (1 - last.y / 100) * areaHeight,
+      size: thickness / 2,
+      color,
+    });
+  }
 }
 
 interface MarginRenderContext {
@@ -338,10 +406,12 @@ export async function exportAnnotatedPdf(
     const ctx: MarginRenderContext = { pdfDoc, fontRegular, fontBold, project };
 
     // Copy original pages first, embed rotated pages upright, or rasterize cropped/straightened pages
+    const allDrawings = project.cursor.drawings || [];
     for (let i = 0; i < totalOrigPages; i++) {
       const srcPage = srcPages[i];
       const pageNumber = i + 1;
       const pageNotes = project.notes.filter((n) => n.pageNumber === pageNumber);
+      const pageDrawings = allDrawings.filter((d) => d.pageNumber === pageNumber);
       const pageCrop = project.cursor.pageCrops?.[String(pageNumber)];
 
       if (isCropActive(pageCrop) && pageCrop) {
@@ -377,6 +447,7 @@ export async function exportAnnotatedPdf(
           height: contentHeight,
         });
 
+        drawStrokesOnPdfArea(outPage, 0, 0, contentWidth, contentHeight, pageDrawings);
         drawMarginForPage(outPage, 0, 0, contentWidth, contentHeight, pageNumber, totalOrigPages, pageNotes, ctx);
         continue;
       }
@@ -396,6 +467,7 @@ export async function exportAnnotatedPdf(
         copied.setMediaBox(activeX, activeY, activeW + MARGIN_WIDTH, activeH);
         copied.setCropBox(activeX, activeY, activeW + MARGIN_WIDTH, activeH);
 
+        drawStrokesOnPdfArea(copied, activeX, activeY, activeW, activeH, pageDrawings);
         drawMarginForPage(copied, activeX, activeY, activeW, activeH, pageNumber, totalOrigPages, pageNotes, ctx);
       } else {
         // Embed rotated page onto upright page so margin stays cleanly on the right
@@ -415,6 +487,7 @@ export async function exportAnnotatedPdf(
           outPage.drawPage(embedded, { x: 0, y: 0 });
         }
 
+        drawStrokesOnPdfArea(outPage, 0, 0, visualW, visualH, pageDrawings);
         drawMarginForPage(outPage, 0, 0, visualW, visualH, pageNumber, totalOrigPages, pageNotes, ctx);
       }
     }
@@ -457,6 +530,9 @@ export async function exportAnnotatedPdf(
       width: targetImgWidth,
       height: scaledH,
     });
+
+    const imageDrawings = (project.cursor.drawings || []).filter((d) => d.pageNumber === 1);
+    drawStrokesOnPdfArea(page, pad, imgY, targetImgWidth, scaledH, imageDrawings);
 
     // Map note yPercent relative to image bounds on the page
     const mappedNotes = project.notes.map((n) => {

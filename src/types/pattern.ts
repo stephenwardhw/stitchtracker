@@ -2,6 +2,7 @@ export type PatternSourceType = 'pdf' | 'image';
 export type RowDirection = 'bottom-up' | 'top-down';
 export type CursorColor = 'amber' | 'sky' | 'teal' | 'rose';
 export type ExtraCounterColor = 'teal' | 'amber' | 'sky' | 'rose' | 'violet' | 'emerald';
+export type TapCountDirection = 'up' | 'down';
 
 export interface ImageCropRect {
   xPercent: number;
@@ -11,11 +12,27 @@ export interface ImageCropRect {
   rotationDeg?: number;
 }
 
+export interface PlacePinState {
+  xPercent: number;
+  yPercent: number;
+  visible: boolean;
+}
+
+export interface DrawingStroke {
+  id: string;
+  pageNumber: number;
+  color: string;
+  widthPercent: number;
+  points: Array<{ x: number; y: number }>;
+}
+
 export interface CursorState {
   xPercent: number;
   yPercent: number;
   showHorizontal: boolean;
   showVertical: boolean;
+  lineOpacity?: number;
+  showCenterLine?: boolean;
   locked: boolean;
   tuningLocked: boolean;
   stepYPercent: number;
@@ -28,6 +45,10 @@ export interface CursorState {
   color: CursorColor;
   imageCrop?: ImageCropRect | null;
   pageCrops?: Record<string, ImageCropRect> | null;
+  pageThumbnails?: Record<string, string> | null;
+  pin?: PlacePinState | null;
+  zoom?: number;
+  drawings?: DrawingStroke[];
 }
 
 export interface ExtraCounterItem {
@@ -37,16 +58,21 @@ export interface ExtraCounterItem {
   count: number;
   target: number | null;
   color: ExtraCounterColor;
+  showDescription?: boolean;
+  tapDirection?: TapCountDirection;
 }
 
 export interface CounterState {
   rowCount: number;
   targetRows: number | null;
+  rowTapDirection?: TapCountDirection;
   stitchCount: number;
   targetStitches: number | null;
+  stitchTapDirection?: TapCountDirection;
   repeatCount: number;
   repeatLabel: string;
   repeatTarget: number | null;
+  repeatTapDirection?: TapCountDirection;
   extraCounters: ExtraCounterItem[];
 }
 
@@ -64,6 +90,26 @@ export interface PatternNote {
 
 export type UserRole = 'admin' | 'user';
 
+export interface UserPreferences {
+  theme: 'light' | 'dark';
+  uiScale: number;
+  rightRailMode: 'counters' | 'notes';
+  countersCollapsed: boolean;
+  notesCollapsed: boolean;
+  showCursorTuning: boolean;
+  showNoteMarkers: boolean;
+}
+
+export const DEFAULT_USER_PREFERENCES: UserPreferences = {
+  theme: 'light',
+  uiScale: 1,
+  rightRailMode: 'counters',
+  countersCollapsed: false,
+  notesCollapsed: false,
+  showCursorTuning: false,
+  showNoteMarkers: true,
+};
+
 export interface AuthUser {
   id: string;
   username: string;
@@ -71,6 +117,7 @@ export interface AuthUser {
   role: UserRole;
   lastActivePatternId: string | null;
   pinnedPatternIds?: string[];
+  preferences?: UserPreferences;
   createdAt?: number;
 }
 
@@ -131,6 +178,8 @@ export const DEFAULT_CURSOR_STATE: CursorState = {
   yPercent: 68,
   showHorizontal: true,
   showVertical: true,
+  lineOpacity: 90,
+  showCenterLine: true,
   locked: false,
   tuningLocked: false,
   stepYPercent: 3.1,
@@ -143,15 +192,22 @@ export const DEFAULT_CURSOR_STATE: CursorState = {
   color: 'amber',
   imageCrop: null,
   pageCrops: null,
+  pageThumbnails: null,
+  pin: null,
+  zoom: 1,
+  drawings: [],
 };
 
 export const DEFAULT_COUNTER_STATE: CounterState = {
   rowCount: 1,
   targetRows: 20,
+  rowTapDirection: 'up',
   stitchCount: 1,
   targetStitches: 16,
+  stitchTapDirection: 'up',
   repeatCount: 1,
   repeatLabel: 'Cable Repeat',
   repeatTarget: 8,
+  repeatTapDirection: 'up',
   extraCounters: [],
 };

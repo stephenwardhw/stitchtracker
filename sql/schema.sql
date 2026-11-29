@@ -15,7 +15,20 @@ CREATE TABLE IF NOT EXISTS `users` (
   `reset_token_expires_at` BIGINT NULL,
   `last_active_pattern_id` VARCHAR(80) NULL,
   `pinned_pattern_ids` JSON NULL,
+  `preferences_json` JSON NULL,
   `created_at` BIGINT NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `user_sessions` (
+  `token_hash` CHAR(64) NOT NULL PRIMARY KEY,
+  `user_id` VARCHAR(64) NOT NULL,
+  `token_version` INT NOT NULL DEFAULT 0,
+  `expires_at` BIGINT NOT NULL,
+  `created_at` BIGINT NOT NULL,
+  INDEX `idx_user_sessions_user` (`user_id`),
+  INDEX `idx_user_sessions_expires` (`expires_at`),
+  CONSTRAINT `fk_user_sessions_user`
+    FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS `patterns` (

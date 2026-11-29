@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ChevronLeft,
+  ChevronRight,
   MessageSquareText,
   Minus,
   Plus,
@@ -9,7 +11,7 @@ import {
 import { AccountSecurityModal } from './components/AccountSecurityModal';
 import { AdminDashboard } from './components/AdminDashboard';
 import { AuthScreen } from './components/AuthScreen';
-import { CounterPanel } from './components/CounterPanel';
+import { CollapsedCountersStrip, CounterPanel } from './components/CounterPanel';
 import { ExportPdfModal } from './components/ExportPdfModal';
 import {
   EditableGridPatternInput,
@@ -20,7 +22,7 @@ import {
   ImageCropModal,
   ImageCropMode,
 } from './components/ImageCropModal';
-import { NotesPanel } from './components/NotesPanel';
+import { CollapsedNotesStrip, NotesPanel } from './components/NotesPanel';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PatternCanvas } from './components/PatternCanvas';
 import { ProjectLibraryModal } from './components/ProjectLibraryModal';
@@ -35,9 +37,11 @@ import {
   CustomGridData,
   DEFAULT_COUNTER_STATE,
   DEFAULT_CURSOR_STATE,
+  DEFAULT_USER_PREFERENCES,
   ImageCropRect,
   PatternNote,
   PatternProject,
+  UserPreferences,
 } from './types/pattern';
 import {
   deletePatternOnServer,
@@ -47,6 +51,7 @@ import {
   getSessionStatus,
   logoutAccount,
   savePatternStateToServer,
+  saveUserPreferencesOnServer,
   ServerPatternSummary,
   setActivePatternOnServer,
   setPinnedPatternsOnServer,
@@ -57,17 +62,22 @@ import {
 } from './utils/api';
 import { RenderedGridPng } from './utils/gridRenderer';
 import { exportAnnotatedPdf } from './utils/pdfExport';
+import { renderPdfPageThumbnailDataUrl } from './utils/pdfRender';
 import { generateSampleChartBuffer } from './utils/samplePattern';
 import {
   cacheProjectForUser,
+  formatPinnedEntry,
   getCachedProjectsForUser,
   getStoredActiveProjectId,
   getStoredPinnedPatternIds,
   getStoredTheme,
+  getStoredUserPreferences,
+  parsePinnedEntry,
   removeCachedProjectForUser,
   setStoredActiveProjectId,
   setStoredPinnedPatternIds,
   setStoredTheme,
+  setStoredUserPreferences,
 } from './utils/storage';
 
 type RightRailMode = 'split' | 'counters' | 'notes';
@@ -148,7 +158,20 @@ export default function App() {
   const [isLoadingFile, setIsLoadingFile] = useState(false);
   const [dirtyRevision, setDirtyRevision] = useState(0);
   const [theme, setTheme] = useState<'light' | 'dark'>(() => getStoredTheme());
+  const [uiScale, setUiScale] = useState<number>(DEFAULT_USER_PREFERENCES.uiScale);
   const [rightRailMode, setRightRailMode] = useState<RightRailMode>('split');
+  const [countersCollapsed, setCountersCollapsed] = useState<boolean>(
+    DEFAULT_USER_PREFERENCES.countersCollapsed
+  );
+  const [notesCollapsed, setNotesCollapsed] = useState<boolean>(
+    DEFAULT_USER_PREFERENCES.notesCollapsed
+  );
+  const [showCursorTuning, setShowCursorTuning] = useState<boolean>(
+    DEFAULT_USER_PREFERENCES.showCursorTuning
+  );
+  const [showNoteMarkers, setShowNoteMarkers] = useState<boolean>(
+    DEFAULT_USER_PREFERENCES.showNoteMarkers
+  );
   const [mobileSheet, setMobileSheet] = useState<MobileSheet>('none');
   const [isLibraryOpen, setIsLibraryOpen] = useState(false);
   const [isGridBuilderOpen, setIsGridBuilderOpen] = useState(false);
@@ -169,6 +192,7 @@ export default function App() {
   const quickUploadRef = useRef<HTMLInputElement>(null);
   const activeProjectIdRef = useRef<string>('');
   const currentUserRef = useRef<AuthUser | null>(null);
+  const prefsHydratedUserIdRef = useRef<string | null>(null);
 
   const activeProject = projects.find((p) => p.id === activeProjectId) || projects[0] || null;
 
@@ -220,6 +244,69 @@ export default function App() {
     }
     setStoredTheme(theme);
   }, [theme]);
+
+  // Apply root UI scaling factor to html font-size so rem-based buttons & panels scale smoothly
+  useEffect(() => {
+    const safeScale = Number.isFinite(uiScale) ? Math.max(0.75, Math.min(1.35, uiScale)) : 1;
+    document.documentElement.style.fontSize = `${Math.round(16 * safeScale * 100) / 100}px`;
+  }, [uiScale]);
+
+  const applyUserPreferences = useCallback((user: AuthUser) => {
+    const stored = getStoredUserPreferences(user.id);
+    const prefs: UserPreferences = {
+      ...DEFAULT_USER_PREFERENCES,
+      ...(stored || {}),
+      ...(user.preferences || {}),
+    };
+    prefsHydratedUserIdRef.current = user.id;
+    setTheme(prefs.theme === 'dark' ? 'dark' : 'light');
+    setUiScale(
+      typeof prefs.uiScale === 'number' && Number.isFinite(prefs.uiScale)
+        ? Math.max(0.75, Math.min(1.35, Number(prefs.uiScale.toFixed(2))))
+        : 1
+    );
+    setRightRailMode(prefs.rightRailMode === 'notes' ? 'notes' : 'counters');
+    setCountersCollapsed(Boolean(prefs.countersCollapsed));
+    setNotesCollapsed(Boolean(prefs.notesCollapsed));
+    setShowCursorTuning(Boolean(prefs.showCursorTuning));
+    setShowNoteMarkers(prefs.showNoteMarkers !== false);
+  }, []);
+
+  const currentUserId = currentUser?.id ?? null;
+
+  // Persist workspace preferences locally + to MySQL whenever hydrated for the signed-in user
+  useEffect(() => {
+    if (!currentUserId || prefsHydratedUserIdRef.current !== currentUserId) return;
+    const nextPrefs: UserPreferences = {
+      theme,
+      uiScale: Math.max(0.75, Math.min(1.35, Number(uiScale.toFixed(2)))),
+      rightRailMode: rightRailMode === 'notes' ? 'notes' : 'counters',
+      countersCollapsed,
+      notesCollapsed,
+      showCursorTuning,
+      showNoteMarkers,
+    };
+    setStoredUserPreferences(currentUserId, nextPrefs);
+    const timer = window.setTimeout(() => {
+      saveUserPreferencesOnServer(nextPrefs)
+        .then((saved) => {
+          setCurrentUser((prev) =>
+            prev && prev.id === currentUserId ? { ...prev, preferences: saved } : prev
+          );
+        })
+        .catch(() => {});
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [
+    currentUserId,
+    theme,
+    uiScale,
+    rightRailMode,
+    countersCollapsed,
+    notesCollapsed,
+    showCursorTuning,
+    showNoteMarkers,
+  ]);
 
   const showToast = useCallback((message: string, tone: 'info' | 'error' = 'info') => {
     setToast({ message, tone });
@@ -316,7 +403,10 @@ export default function App() {
             }
             preferredId = lastActivePatternId || getStoredActiveProjectId(user.id);
             const mergedIds = new Set(mergedProjects.map((p) => p.id));
-            nextPinnedIds = (serverPinnedIds || []).filter((id) => mergedIds.has(id));
+            nextPinnedIds = (serverPinnedIds || []).filter((entry) => {
+              const parsed = parsePinnedEntry(entry);
+              return Boolean(parsed && mergedIds.has(parsed.patternId));
+            });
             setStoredPinnedPatternIds(user.id, nextPinnedIds);
           }
           markSynced();
@@ -326,7 +416,10 @@ export default function App() {
             mergedProjects = cachedList;
             preferredId = getStoredActiveProjectId(user.id);
             const mergedIds = new Set(mergedProjects.map((p) => p.id));
-            nextPinnedIds = getStoredPinnedPatternIds(user.id).filter((id) => mergedIds.has(id));
+            nextPinnedIds = getStoredPinnedPatternIds(user.id).filter((entry) => {
+              const parsed = parsePinnedEntry(entry);
+              return Boolean(parsed && mergedIds.has(parsed.patternId));
+            });
             markOffline();
           } else {
             throw new Error('Could not reach server to load your patterns.');
@@ -367,6 +460,7 @@ export default function App() {
         setRequiresSetupCode(session.requiresSetupCode);
         if (session.user) {
           setCurrentUser(session.user);
+          applyUserPreferences(session.user);
           await loadUserWorkspaceRef.current(session.user);
         } else {
           setIsInitializing(false);
@@ -381,7 +475,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [applyUserPreferences]);
 
   // Pull fresh cross-device updates when returning to this tab without pending local edits
   useEffect(() => {
@@ -409,7 +503,10 @@ export default function App() {
             });
             if (Array.isArray(serverPinnedIds)) {
               const accessibleIds = new Set(patterns.map((p) => p.id));
-              const validPinned = serverPinnedIds.filter((id) => accessibleIds.has(id));
+              const validPinned = serverPinnedIds.filter((entry) => {
+                const parsed = parsePinnedEntry(entry);
+                return Boolean(parsed && accessibleIds.has(parsed.patternId));
+              });
               setPinnedPatternIds(validPinned);
               if (currentUserRef.current) {
                 setStoredPinnedPatternIds(currentUserRef.current.id, validPinned);
@@ -456,6 +553,30 @@ export default function App() {
       ensureBinaryLoaded(user.id, target).catch((err) => {
         showToast(err instanceof Error ? err.message : 'Unable to load pattern file.', 'error');
       });
+    }
+  };
+
+  const handleSelectPinnedItem = async (patternId: string, pageNumber: number | null) => {
+    await handleSelectProject(patternId);
+    if (pageNumber !== null && pageNumber >= 1) {
+      const user = currentUserRef.current;
+      let pageUpdated = false;
+      setProjects((prev) =>
+        prev.map((p) => {
+          if (p.id !== patternId) return p;
+          const clampedPage = Math.min(Math.max(1, p.pageCount || pageNumber), pageNumber);
+          if (p.currentPage === clampedPage) return p;
+          pageUpdated = true;
+          const updated = { ...p, currentPage: clampedPage, updatedAt: Date.now() };
+          if (user) {
+            cacheProjectForUser(user.id, updated).catch(() => {});
+          }
+          return updated;
+        })
+      );
+      if (pageUpdated) {
+        setDirtyRevision((r) => r + 1);
+      }
     }
   };
 
@@ -673,8 +794,11 @@ export default function App() {
     await deletePatternOnServer(id);
     await removeCachedProjectForUser(user.id, id);
     setPinnedPatternIds((prev) => {
-      if (!prev.includes(id)) return prev;
-      const next = prev.filter((pid) => pid !== id);
+      const next = prev.filter((entry) => {
+        const parsed = parsePinnedEntry(entry);
+        return !parsed || parsed.patternId !== id;
+      });
+      if (next.length === prev.length) return prev;
       setStoredPinnedPatternIds(user.id, next);
       setPinnedPatternsOnServer(next).catch(() => {});
       return next;
@@ -765,7 +889,7 @@ export default function App() {
     if (target.sourceType !== 'image' && target.sourceType !== 'pdf') {
       throw new Error('Cropping is supported for image and PDF patterns.');
     }
-    if (mode === 'thumbnail' && target.isOwner === false) {
+    if (mode === 'thumbnail' && target.sourceType !== 'pdf' && target.isOwner === false) {
       throw new Error('Only the pattern owner can update the pattern thumbnail.');
     }
     if (target.fileData.byteLength === 0) {
@@ -951,15 +1075,109 @@ export default function App() {
     [handleSetPinnedPatterns, pinnedPatternIds]
   );
 
+  const handleSavePdfPageThumbnail = async (
+    projectId: string,
+    pageNumber: number,
+    thumbnailDataUrl: string,
+    pinPageToToolbar: boolean
+  ) => {
+    const user = currentUserRef.current;
+    if (!user) return;
+    const now = Date.now();
+    let updatedTarget: PatternProject | null = null;
+    setProjects((prev) =>
+      prev.map((p) => {
+        if (p.id !== projectId) return p;
+        updatedTarget = {
+          ...p,
+          cursor: {
+            ...p.cursor,
+            pageThumbnails: {
+              ...(p.cursor.pageThumbnails || {}),
+              [String(pageNumber)]: thumbnailDataUrl,
+            },
+          },
+          updatedAt: now,
+        };
+        return updatedTarget;
+      })
+    );
+
+    if (updatedTarget) {
+      const targetProj = updatedTarget as PatternProject;
+      await cacheProjectForUser(user.id, targetProj);
+      if (projectId === activeProjectIdRef.current) {
+        setDirtyRevision((r) => r + 1);
+      } else {
+        await savePatternStateToServer(projectId, {
+          currentPage: targetProj.currentPage,
+          pageCount: targetProj.pageCount,
+          cursor: targetProj.cursor,
+          counters: targetProj.counters,
+          notes: targetProj.notes,
+        }).catch(() => {});
+      }
+    }
+
+    if (pinPageToToolbar) {
+      const pinEntry = formatPinnedEntry(projectId, pageNumber);
+      if (!pinnedPatternIds.includes(pinEntry)) {
+        handleSetPinnedPatterns([...pinnedPatternIds, pinEntry]);
+      }
+    }
+
+    showToast(
+      pinPageToToolbar
+        ? `Saved Page ${pageNumber} thumbnail and pinned to Quick-Switch bar.`
+        : `Saved Page ${pageNumber} thumbnail.`
+    );
+  };
+
+  const handleTogglePinPdfPage = async (projectId: string, pageNumber: number) => {
+    const user = currentUserRef.current;
+    if (!user) return;
+    const pinEntry = formatPinnedEntry(projectId, pageNumber);
+    if (pinnedPatternIds.includes(pinEntry)) {
+      handleSetPinnedPatterns(pinnedPatternIds.filter((entry) => entry !== pinEntry));
+      showToast(`Unpinned Page ${pageNumber} from Quick-Switch bar.`);
+      return;
+    }
+
+    let target = projects.find((p) => p.id === projectId) || null;
+    if (target && target.sourceType === 'pdf' && !target.cursor.pageThumbnails?.[String(pageNumber)]) {
+      try {
+        if (target.fileData.byteLength === 0) {
+          target = await ensureBinaryLoaded(user.id, target);
+        }
+        const pageCrop = target.cursor.pageCrops?.[String(pageNumber)] || null;
+        const thumbUrl = await renderPdfPageThumbnailDataUrl(target.fileData, pageNumber, pageCrop);
+        await handleSavePdfPageThumbnail(projectId, pageNumber, thumbUrl, true);
+        return;
+      } catch {
+        // Fallback to pinning with default cover thumbnail
+      }
+    }
+
+    handleSetPinnedPatterns([...pinnedPatternIds, pinEntry]);
+    showToast(`Pinned Page ${pageNumber} to Quick-Switch bar.`);
+  };
+
   const handleLogout = async () => {
     await syncPendingNow();
     await logoutAccount();
+    prefsHydratedUserIdRef.current = null;
     setCurrentUser(null);
     setProjects([]);
     setActiveProjectId('');
     setPinnedPatternIds([]);
     setActiveNoteId(null);
     setIsCalibratingBox(false);
+    setUiScale(DEFAULT_USER_PREFERENCES.uiScale);
+    setCountersCollapsed(DEFAULT_USER_PREFERENCES.countersCollapsed);
+    setNotesCollapsed(DEFAULT_USER_PREFERENCES.notesCollapsed);
+    setShowCursorTuning(DEFAULT_USER_PREFERENCES.showCursorTuning);
+    setShowNoteMarkers(DEFAULT_USER_PREFERENCES.showNoteMarkers);
+    setRightRailMode('split');
     setIsAccountOpen(false);
     setIsLibraryOpen(false);
     if (window.location.pathname !== '/') {
@@ -1205,6 +1423,7 @@ export default function App() {
         <AuthScreen
           onAuthenticated={(user) => {
             setCurrentUser(user);
+            applyUserPreferences(user);
             if (user.role === 'admin') {
               setHasAdmin(true);
             }
@@ -1244,6 +1463,26 @@ export default function App() {
     );
   }
 
+  const quickSwitchPinnedItems = pinnedPatternIds
+    .map((entry) => {
+      const parsed = parsePinnedEntry(entry);
+      if (!parsed) return null;
+      const proj = projects.find((p) => p.id === parsed.patternId);
+      if (!proj) return null;
+      const pageThumb =
+        parsed.pageNumber !== null
+          ? proj.cursor.pageThumbnails?.[String(parsed.pageNumber)] || null
+          : null;
+      return {
+        key: parsed.canonical,
+        patternId: parsed.patternId,
+        pageNumber: parsed.pageNumber,
+        project: proj,
+        thumbnailUrl: pageThumb || proj.thumbnailDataUrl || null,
+      };
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null);
+
   return (
     <div className="h-dvh flex flex-col overflow-hidden bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
       <input
@@ -1259,7 +1498,9 @@ export default function App() {
         activeProjectName={activeProject.name}
         currentUser={currentUser}
         theme={theme}
+        uiScale={uiScale}
         isExporting={isExporting}
+        onChangeUiScale={setUiScale}
         onOpenLibrary={() => setIsLibraryOpen(true)}
         onImportFile={() => quickUploadRef.current?.click()}
         onOpenGridBuilder={() => {
@@ -1273,13 +1514,12 @@ export default function App() {
         onExportPdf={handleExportPdf}
       />
 
-      {/* Top Quick-Switch Pattern Thumbnail Toolbar */}
+      {/* Top Quick-Switch Pattern & PDF Page Thumbnail Toolbar */}
       <QuickSwitchToolbar
-        pinnedProjects={pinnedPatternIds
-          .map((id) => projects.find((p) => p.id === id))
-          .filter((p): p is PatternProject => Boolean(p))}
+        pinnedItems={quickSwitchPinnedItems}
         activeProjectId={activeProject.id}
-        onSelectProject={handleSelectProject}
+        activePageNumber={activeProject.currentPage}
+        onSelectPinnedItem={(patternId, pageNum) => void handleSelectPinnedItem(patternId, pageNum)}
         onOpenLibrary={() => setIsLibraryOpen(true)}
       />
 
@@ -1307,6 +1547,20 @@ export default function App() {
               isCalibratingBox={isCalibratingBox}
               canEditGrid={Boolean(activeProject.isOwner !== false && activeProject.hasGridData)}
               canSaveThumbnail={activeProject.isOwner !== false}
+              canSavePageThumbnail={activeProject.sourceType === 'pdf'}
+              showNoteMarkers={showNoteMarkers}
+              isCurrentPagePinned={
+                activeProject.sourceType === 'pdf' &&
+                pinnedPatternIds.includes(
+                  formatPinnedEntry(activeProject.id, activeProject.currentPage)
+                )
+              }
+              onToggleNoteMarkers={() => setShowNoteMarkers((v) => !v)}
+              onTogglePinCurrentPage={
+                activeProject.sourceType === 'pdf'
+                  ? () => void handleTogglePinPdfPage(activeProject.id, activeProject.currentPage)
+                  : undefined
+              }
               onEditGrid={() => {
                 void handleOpenEditGrid(activeProject.id).catch((err) => {
                   showToast(
@@ -1342,56 +1596,131 @@ export default function App() {
         {/* Dedicated Notes Column immediately to the right of the pattern image (>= 1024px) */}
         <aside
           aria-label="Pattern margin notes"
-          className="hidden lg:flex lg:flex-col w-[248px] xl:w-[292px] shrink-0 border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 min-h-0"
+          className={`hidden lg:flex lg:flex-col shrink-0 border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 min-h-0 transition-[width] duration-150 ${
+            notesCollapsed ? 'w-[52px]' : 'w-[248px] xl:w-[292px]'
+          }`}
         >
-          <NotesPanel
-            notes={activeProject.notes}
-            currentPage={activeProject.currentPage}
-            pageCount={activeProject.pageCount}
-            currentRow={activeProject.counters.rowCount}
-            currentStitch={activeProject.counters.stitchCount}
-            cursorXPercent={activeProject.cursor.xPercent}
-            cursorYPercent={activeProject.cursor.yPercent}
-            activeNoteId={activeNoteId}
-            isExporting={isExporting}
-            onAddNote={handleAddNote}
-            onUpdateNote={handleUpdateNote}
-            onDeleteNote={handleDeleteNote}
-            onJumpToNote={handleJumpToNote}
-            onExportPdf={handleExportPdf}
-          />
+          {notesCollapsed ? (
+            <CollapsedNotesStrip
+              notes={activeProject.notes}
+              currentPage={activeProject.currentPage}
+              pageCount={activeProject.pageCount}
+              activeNoteId={activeNoteId}
+              layout="vertical"
+              onJumpToNote={handleJumpToNote}
+              onExpand={() => setNotesCollapsed(false)}
+            />
+          ) : (
+            <NotesPanel
+              notes={activeProject.notes}
+              currentPage={activeProject.currentPage}
+              pageCount={activeProject.pageCount}
+              currentRow={activeProject.counters.rowCount}
+              currentStitch={activeProject.counters.stitchCount}
+              cursorXPercent={activeProject.cursor.xPercent}
+              cursorYPercent={activeProject.cursor.yPercent}
+              activeNoteId={activeNoteId}
+              isExporting={isExporting}
+              onAddNote={handleAddNote}
+              onUpdateNote={handleUpdateNote}
+              onDeleteNote={handleDeleteNote}
+              onJumpToNote={handleJumpToNote}
+              onExportPdf={handleExportPdf}
+              onCollapse={() => setNotesCollapsed(true)}
+            />
+          )}
         </aside>
 
         {/* Dedicated Counters Column (>= 1024px) */}
         <aside
           aria-label="Row and stitch counters"
-          className="hidden lg:flex lg:flex-col w-[252px] xl:w-[284px] shrink-0 border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 min-h-0"
+          className={`hidden lg:flex lg:flex-col shrink-0 border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 min-h-0 transition-[width] duration-150 ${
+            countersCollapsed ? 'w-[84px]' : 'w-[252px] xl:w-[284px]'
+          }`}
         >
-          <div className="px-3 py-1.5 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between text-[11px] font-mono-tabular text-slate-400 dark:text-slate-500 bg-slate-50/70 dark:bg-slate-900">
-            <span className="truncate">@{currentUser.username}</span>
-            <span className="shrink-0">
-              {syncStatus === 'pending'
-                ? 'Auto-saving...'
-                : syncStatus === 'saving'
-                ? 'Syncing...'
-                : syncStatus === 'offline'
-                ? 'Offline'
-                : 'Synced'}
-            </span>
-          </div>
-          <div className="flex-1 min-h-0 overflow-y-auto">
-            <CounterPanel
-              counters={activeProject.counters}
-              cursor={activeProject.cursor}
-              isCalibratingBox={isCalibratingBox}
-              onStartBoxCalibration={() => setIsCalibratingBox((v) => !v)}
-              onStepRow={handleStepRow}
-              onStepStitch={handleStepStitch}
-              onCountersChange={handleCountersChange}
-              onCursorChange={handleCursorChange}
-              onNudgeCursor={handleNudgeCursor}
-            />
-          </div>
+          {countersCollapsed ? (
+            <>
+              <div className="px-1.5 py-1.5 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-1 bg-slate-50/70 dark:bg-slate-900">
+                <button
+                  type="button"
+                  onClick={() => setCountersCollapsed(false)}
+                  title="Expand counters panel"
+                  aria-label="Expand counters panel"
+                  className="w-7 h-7 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-[#0F5C6E] text-slate-600 dark:text-slate-300 flex items-center justify-center cursor-pointer"
+                >
+                  <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+                </button>
+                <span
+                  title={
+                    syncStatus === 'pending'
+                      ? 'Auto-saving...'
+                      : syncStatus === 'saving'
+                      ? 'Syncing...'
+                      : syncStatus === 'offline'
+                      ? 'Offline'
+                      : 'Synced'
+                  }
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    syncStatus === 'offline'
+                      ? 'bg-red-500'
+                      : syncStatus === 'pending' || syncStatus === 'saving'
+                      ? 'bg-amber-500'
+                      : 'bg-emerald-500'
+                  }`}
+                />
+              </div>
+              <div className="flex-1 min-h-0 overflow-y-auto">
+                <CollapsedCountersStrip
+                  counters={activeProject.counters}
+                  layout="vertical"
+                  onStepRow={handleStepRow}
+                  onStepStitch={handleStepStitch}
+                  onCountersChange={handleCountersChange}
+                />
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="px-3 py-1.5 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2 text-[11px] font-mono-tabular text-slate-400 dark:text-slate-500 bg-slate-50/70 dark:bg-slate-900">
+                <span className="truncate">@{currentUser.username}</span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span>
+                    {syncStatus === 'pending'
+                      ? 'Auto-saving...'
+                      : syncStatus === 'saving'
+                      ? 'Syncing...'
+                      : syncStatus === 'offline'
+                      ? 'Offline'
+                      : 'Synced'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setCountersCollapsed(true)}
+                    title="Collapse counters panel"
+                    aria-label="Collapse counters panel"
+                    className="w-6 h-6 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:border-[#0F5C6E] text-slate-500 dark:text-slate-300 flex items-center justify-center cursor-pointer"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+              <div className="flex-1 min-h-0 overflow-y-auto">
+                <CounterPanel
+                  counters={activeProject.counters}
+                  cursor={activeProject.cursor}
+                  isCalibratingBox={isCalibratingBox}
+                  showCursorTuning={showCursorTuning}
+                  onToggleCursorTuning={() => setShowCursorTuning((v) => !v)}
+                  onStartBoxCalibration={() => setIsCalibratingBox((v) => !v)}
+                  onStepRow={handleStepRow}
+                  onStepStitch={handleStepStitch}
+                  onCountersChange={handleCountersChange}
+                  onCursorChange={handleCursorChange}
+                  onNudgeCursor={handleNudgeCursor}
+                />
+              </div>
+            </>
+          )}
         </aside>
 
         {/* Compact Side Rail (400px - 1023px): Split View with Counters + Margin Notes right of image */}
@@ -1452,45 +1781,87 @@ export default function App() {
             {rightRailMode !== 'notes' && (
               <div
                 className={
-                  rightRailMode === 'counters'
+                  countersCollapsed
+                    ? 'shrink-0 border-b border-slate-200 dark:border-slate-800'
+                    : rightRailMode === 'counters'
                     ? 'flex-1 overflow-y-auto'
-                    : 'shrink-0 border-b border-slate-200 dark:border-slate-800 max-h-[50%] overflow-y-auto'
+                    : 'shrink-0 border-b border-slate-200 dark:border-slate-800 max-h-[52%] overflow-y-auto'
                 }
               >
-                <CounterPanel
-                  counters={activeProject.counters}
-                  cursor={activeProject.cursor}
-                  isCalibratingBox={isCalibratingBox}
-                  onStartBoxCalibration={() => setIsCalibratingBox((v) => !v)}
-                  onStepRow={handleStepRow}
-                  onStepStitch={handleStepStitch}
-                  onCountersChange={handleCountersChange}
-                  onCursorChange={handleCursorChange}
-                  onNudgeCursor={handleNudgeCursor}
-                />
+                <div className="px-2.5 py-1 border-b border-slate-100 dark:border-slate-800/70 bg-slate-50/60 dark:bg-slate-900/60 flex items-center justify-between">
+                  <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                    Counters
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setCountersCollapsed((v) => !v)}
+                    aria-label={countersCollapsed ? 'Expand counters panel' : 'Collapse counters panel'}
+                    className="text-[10px] font-semibold text-[#0F5C6E] dark:text-sky-400 hover:underline cursor-pointer"
+                  >
+                    {countersCollapsed ? 'Expand' : 'Collapse'}
+                  </button>
+                </div>
+
+                {countersCollapsed ? (
+                  <CollapsedCountersStrip
+                    counters={activeProject.counters}
+                    layout="horizontal"
+                    onStepRow={handleStepRow}
+                    onStepStitch={handleStepStitch}
+                    onCountersChange={handleCountersChange}
+                  />
+                ) : (
+                  <CounterPanel
+                    counters={activeProject.counters}
+                    cursor={activeProject.cursor}
+                    isCalibratingBox={isCalibratingBox}
+                    showCursorTuning={showCursorTuning}
+                    onToggleCursorTuning={() => setShowCursorTuning((v) => !v)}
+                    onStartBoxCalibration={() => setIsCalibratingBox((v) => !v)}
+                    onStepRow={handleStepRow}
+                    onStepStitch={handleStepStitch}
+                    onCountersChange={handleCountersChange}
+                    onCursorChange={handleCursorChange}
+                    onNudgeCursor={handleNudgeCursor}
+                  />
+                )}
               </div>
             )}
 
-            {rightRailMode !== 'counters' && (
-              <div className="flex-1 min-h-0 flex flex-col">
-                <NotesPanel
-                  notes={activeProject.notes}
-                  currentPage={activeProject.currentPage}
-                  pageCount={activeProject.pageCount}
-                  currentRow={activeProject.counters.rowCount}
-                  currentStitch={activeProject.counters.stitchCount}
-                  cursorXPercent={activeProject.cursor.xPercent}
-                  cursorYPercent={activeProject.cursor.yPercent}
-                  activeNoteId={activeNoteId}
-                  isExporting={isExporting}
-                  onAddNote={handleAddNote}
-                  onUpdateNote={handleUpdateNote}
-                  onDeleteNote={handleDeleteNote}
-                  onJumpToNote={handleJumpToNote}
-                  onExportPdf={handleExportPdf}
-                />
-              </div>
-            )}
+            {rightRailMode !== 'counters' &&
+              (notesCollapsed ? (
+                <div className="shrink-0 border-t border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/60">
+                  <CollapsedNotesStrip
+                    notes={activeProject.notes}
+                    currentPage={activeProject.currentPage}
+                    pageCount={activeProject.pageCount}
+                    activeNoteId={activeNoteId}
+                    layout="horizontal"
+                    onJumpToNote={handleJumpToNote}
+                    onExpand={() => setNotesCollapsed(false)}
+                  />
+                </div>
+              ) : (
+                <div className="flex-1 min-h-0 flex flex-col">
+                  <NotesPanel
+                    notes={activeProject.notes}
+                    currentPage={activeProject.currentPage}
+                    pageCount={activeProject.pageCount}
+                    currentRow={activeProject.counters.rowCount}
+                    currentStitch={activeProject.counters.stitchCount}
+                    cursorXPercent={activeProject.cursor.xPercent}
+                    cursorYPercent={activeProject.cursor.yPercent}
+                    activeNoteId={activeNoteId}
+                    isExporting={isExporting}
+                    onAddNote={handleAddNote}
+                    onUpdateNote={handleUpdateNote}
+                    onDeleteNote={handleDeleteNote}
+                    onJumpToNote={handleJumpToNote}
+                    onExportPdf={handleExportPdf}
+                    onCollapse={() => setNotesCollapsed(true)}
+                  />
+                </div>
+              ))}
           </div>
         </aside>
       </main>
@@ -1625,6 +1996,8 @@ export default function App() {
                   counters={activeProject.counters}
                   cursor={activeProject.cursor}
                   isCalibratingBox={isCalibratingBox}
+                  showCursorTuning={showCursorTuning}
+                  onToggleCursorTuning={() => setShowCursorTuning((v) => !v)}
                   onStartBoxCalibration={() => {
                     setIsCalibratingBox((v) => !v);
                     setMobileSheet('none');
@@ -1733,6 +2106,15 @@ export default function App() {
               if (!cropProject) return;
               await handleUpdateThumbnail(cropProject.id, thumbUrl);
             }}
+            onSavePdfPageThumbnail={async (pageNumber, thumbUrl, pinPageToToolbar) => {
+              if (!cropProject) return;
+              await handleSavePdfPageThumbnail(
+                cropProject.id,
+                pageNumber,
+                thumbUrl,
+                pinPageToToolbar
+              );
+            }}
             onCreatePatternFromCapture={handleCreatePatternFromCapture}
           />
         );
@@ -1749,6 +2131,8 @@ export default function App() {
         isOpen={isAccountOpen}
         currentUser={currentUser}
         hasAdmin={hasAdmin}
+        uiScale={uiScale}
+        onChangeUiScale={setUiScale}
         onClose={() => setIsAccountOpen(false)}
         onUserUpdated={(updated) => setCurrentUser(updated)}
         onOpenAdmin={() => void navigateTo('/admin')}

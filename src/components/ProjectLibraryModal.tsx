@@ -23,6 +23,7 @@ import {
 import { AuthUser, PatternProject } from '../types/pattern';
 import { DirectoryUser, fetchUserDirectory } from '../utils/api';
 import { getFormattedBuildInfo } from '../utils/buildInfo';
+import { formatPinnedEntry, parsePinnedEntry } from '../utils/storage';
 import { fileToThumbnailDataUrl } from '../utils/thumbnail';
 import { ConfirmModal } from './ConfirmModal';
 import { PatternThumbnail } from './PatternThumbnail';
@@ -408,6 +409,13 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
           {filteredProjects.map((p) => {
             const isActive = p.id === activeProjectId;
             const isPinned = pinnedPatternIds.includes(p.id);
+            const pinnedPagesForPattern = pinnedPatternIds
+              .map((entry) => parsePinnedEntry(entry))
+              .filter(
+                (parsed): parsed is NonNullable<ReturnType<typeof parsePinnedEntry>> =>
+                  Boolean(parsed && parsed.patternId === p.id && parsed.pageNumber !== null)
+              )
+              .map((parsed) => parsed.pageNumber as number);
             const isOwner = p.isOwner !== false;
             const isPublic = Boolean(p.isPublic);
             const isSharingThis = sharingId === p.id;
@@ -592,8 +600,44 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
                               <Scissors className="w-3.5 h-3.5" aria-hidden="true" />
                               <span>Capture Clip</span>
                             </button>
+
+                            {p.sourceType === 'pdf' && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  setUploadError(null);
+                                  try {
+                                    await onOpenCropForProject(p.id, 'thumbnail');
+                                  } catch (err) {
+                                    setUploadError(
+                                      err instanceof Error
+                                        ? err.message
+                                        : 'Unable to open page thumbnail selector.'
+                                    );
+                                  }
+                                }}
+                                title="Select and pin a thumbnail for a specific page of this PDF"
+                                className="min-h-[32px] px-2 inline-flex items-center gap-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+                              >
+                                <Crop className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>Thumb from Page</span>
+                              </button>
+                            )}
                           </>
                         )}
+
+                        {pinnedPagesForPattern.map((pageNum) => (
+                          <button
+                            key={`${p.id}-p-${pageNum}`}
+                            type="button"
+                            onClick={() => onTogglePinPattern(formatPinnedEntry(p.id, pageNum))}
+                            title={`Unpin Page ${pageNum} from Quick-Switch Bar`}
+                            className="min-h-[30px] px-2 inline-flex items-center gap-1 rounded-lg border border-[#0F5C6E]/35 bg-[#0F5C6E]/8 text-[#0F5C6E] dark:border-sky-400/35 dark:bg-sky-400/12 dark:text-sky-300 text-[11px] font-mono-tabular font-semibold cursor-pointer hover:bg-red-50 hover:text-red-600 hover:border-red-300 dark:hover:bg-red-950/40 dark:hover:text-red-400"
+                          >
+                            <span>P{pageNum}</span>
+                            <X className="w-3 h-3" aria-hidden="true" />
+                          </button>
+                        ))}
 
                         {isOwner && (
                           <>
@@ -661,7 +705,7 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
                               </button>
                             )}
 
-                            {(p.sourceType === 'image' || p.sourceType === 'pdf') && (
+                            {p.sourceType === 'image' && (
                               <button
                                 type="button"
                                 onClick={async () => {
@@ -679,7 +723,7 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
                                 className="min-h-[32px] px-2 inline-flex items-center gap-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
                               >
                                 <Crop className="w-3.5 h-3.5" aria-hidden="true" />
-                                <span>{p.sourceType === 'pdf' ? 'Thumb from Page' : 'Thumb from Image'}</span>
+                                <span>Thumb from Image</span>
                               </button>
                             )}
 

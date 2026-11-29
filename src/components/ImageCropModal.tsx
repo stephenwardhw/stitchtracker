@@ -13,6 +13,7 @@ import {
   Ruler,
   Scissors,
   Square,
+  Undo2,
   X,
 } from 'lucide-react';
 import type { ImageCropRect, PatternSourceType } from '../types/pattern';
@@ -53,6 +54,11 @@ interface ImageCropModalProps {
     viewedPage: number
   ) => Promise<void> | void;
   onSaveThumbnail: (thumbnailDataUrl: string) => Promise<void>;
+  onSavePdfPageThumbnail?: (
+    pageNumber: number,
+    thumbnailDataUrl: string,
+    pinPageToToolbar: boolean
+  ) => Promise<void>;
   onCreatePatternFromCapture?: (payload: CapturePatternPayload) => Promise<void>;
 }
 
@@ -152,6 +158,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   onApplyDisplayCrop,
   onApplyPdfPageCrops,
   onSaveThumbnail,
+  onSavePdfPageThumbnail,
   onCreatePatternFromCapture,
 }) => {
   const [mode, setMode] = useState<ImageCropMode>(initialMode);
@@ -178,6 +185,9 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   });
   const [horizonDraft, setHorizonDraft] = useState<HorizonLineDraft | null>(null);
   const [alsoUpdateThumbnail, setAlsoUpdateThumbnail] = useState(false);
+  const [pinPdfPageToBar, setPinPdfPageToBar] = useState(true);
+  const [alsoSetPdfCoverThumb, setAlsoSetPdfCoverThumb] = useState(false);
+  const [undoVersion, setUndoVersion] = useState(0);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -186,20 +196,48 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   const previewCanvasRef = useRef<HTMLCanvasElement>(null);
   const dragSessionRef = useRef<DragSession | null>(null);
   const horizonOriginRef = useRef<{ xPct: number; yPct: number } | null>(null);
+  const undoStacksRef = useRef<Record<string, ImageCropRect[]>>({});
+  const sliderStartRectRef = useRef<ImageCropRect | null>(null);
   const thumbInitializedRef = useRef(false);
   const captureNameEditedRef = useRef(false);
   const pdfPageCacheRef = useRef<Map<number, { buffer: ArrayBuffer; pageCount: number }>>(new Map());
   const activeSourceUrlRef = useRef<string | null>(null);
   const wasOpenRef = useRef(false);
 
+  const canOpenThumbnailTab =
+    canSaveThumbnail || (sourceType === 'pdf' && Boolean(onSavePdfPageThumbnail));
   const supportsStraighten = mode === 'display' || mode === 'capture';
   const rotationDeg =
     mode === 'capture' ? captureRect.rotationDeg ?? 0 : displayRect.rotationDeg ?? 0;
+
+  const undoKey = `${mode}:${sourceType === 'pdf' ? selectedPage : 1}`;
+
+  const pushUndoSnapshot = useCallback((key: string, rectSnapshot: ImageCropRect) => {
+    const stack = undoStacksRef.current[key] ? [...undoStacksRef.current[key]] : [];
+    const last = stack[stack.length - 1];
+    if (
+      last &&
+      Math.abs(last.xPercent - rectSnapshot.xPercent) < 0.05 &&
+      Math.abs(last.yPercent - rectSnapshot.yPercent) < 0.05 &&
+      Math.abs(last.widthPercent - rectSnapshot.widthPercent) < 0.05 &&
+      Math.abs(last.heightPercent - rectSnapshot.heightPercent) < 0.05 &&
+      Math.abs((last.rotationDeg ?? 0) - (rectSnapshot.rotationDeg ?? 0)) < 0.05
+    ) {
+      return;
+    }
+    stack.push({ ...rectSnapshot, rotationDeg: rectSnapshot.rotationDeg ?? 0 });
+    if (stack.length > 40) {
+      stack.shift();
+    }
+    undoStacksRef.current[key] = stack;
+    setUndoVersion((v) => v + 1);
+  }, []);
 
   useEffect(() => {
     if (!isOpen) {
       wasOpenRef.current = false;
       pdfPageCacheRef.current.clear();
+      undoStacksRef.current = {};
       return;
     }
     if (wasOpenRef.current) {
@@ -207,6 +245,8 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     }
     wasOpenRef.current = true;
     pdfPageCacheRef.current.clear();
+    undoStacksRef.current = {};
+    setUndoVersion(0);
     const startPage = sourceType === 'pdf' ? Math.max(1, Math.min(Math.max(1, pageCount || 1), initialPage || 1)) : 1;
     const initialMap: Record<string, ImageCropRect> = {};
     if (sourceType === 'pdf' && initialPageCrops) {
@@ -218,7 +258,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     }
 
     const resolvedInitialMode: ImageCropMode =
-      initialMode === 'thumbnail' && !canSaveThumbnail
+      initialMode === 'thumbnail' && !canOpenThumbnailTab
         ? 'display'
         : initialMode === 'capture' && !onCreatePatternFromCapture
         ? 'display'
@@ -251,6 +291,8 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
 
     setHorizonDraft(null);
     setAlsoUpdateThumbnail(false);
+    setPinPdfPageToBar(true);
+    setAlsoSetPdfCoverThumb(false);
     setError(null);
     setNatSize(null);
     thumbInitializedRef.current = false;
@@ -263,7 +305,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     initialPageCrops,
     initialPage,
     pageCount,
-    canSaveThumbnail,
+    canOpenThumbnailTab,
     onCreatePatternFromCapture,
   ]);
 
@@ -415,16 +457,61 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     }
   }, [isOpen, mode, renderLiveThumbPreview]);
 
+  const handleUndo = useCallback(() => {
+    const stack = undoStacksRef.current[undoKey];
+    if (!stack || stack.length === 0) return;
+    const nextStack = [...stack];
+    const previousRect = nextStack.pop();
+    undoStacksRef.current[undoKey] = nextStack;
+    setUndoVersion((v) => v + 1);
+    if (!previousRect) return;
+
+    const restored = { ...previousRect, rotationDeg: previousRect.rotationDeg ?? 0 };
+    if (mode === 'thumbnail') {
+      setThumbRect(restored);
+    } else if (mode === 'capture') {
+      setCaptureRect(restored);
+    } else {
+      setDisplayRect(restored);
+      if (sourceType === 'pdf') {
+        setDraftPageCrops((prev) => {
+          const copy = { ...prev };
+          if (isEssentiallyFullRect(restored)) {
+            delete copy[String(selectedPage)];
+          } else {
+            copy[String(selectedPage)] = restored;
+          }
+          return copy;
+        });
+      }
+    }
+    setHorizonDraft(null);
+  }, [mode, selectedPage, sourceType, undoKey]);
+
+  const canUndo = useMemo(() => {
+    void undoVersion;
+    return (undoStacksRef.current[undoKey]?.length ?? 0) > 0;
+  }, [undoKey, undoVersion]);
+
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !isSaving) {
         onClose();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        const target = e.target as HTMLElement | null;
+        if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
+          return;
+        }
+        e.preventDefault();
+        handleUndo();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, isSaving, onClose]);
+  }, [isOpen, isSaving, onClose, handleUndo]);
 
   const activeRect =
     mode === 'thumbnail' ? thumbRect : mode === 'capture' ? captureRect : displayRect;
@@ -764,6 +851,8 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
         // ignore
       }
       if (lengthPx >= 12) {
+        const currentForMode = mode === 'capture' ? captureRect : displayRect;
+        pushUndoSnapshot(undoKey, currentForMode);
         const applyAngle = (prev: ImageCropRect): ImageCropRect => {
           const nextRot = clamp(round2((prev.rotationDeg ?? 0) - angleDeg), -45, 45);
           return {
@@ -781,12 +870,23 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
       return;
     }
 
-    if (!dragSessionRef.current) return;
+    const finishedSession = dragSessionRef.current;
+    if (!finishedSession) return;
     dragSessionRef.current = null;
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {
       // ignore
+    }
+    const endRect = activeRect;
+    const s = finishedSession.startRect;
+    const changed =
+      Math.abs(endRect.xPercent - s.xPercent) >= 0.05 ||
+      Math.abs(endRect.yPercent - s.yPercent) >= 0.05 ||
+      Math.abs(endRect.widthPercent - s.widthPercent) >= 0.05 ||
+      Math.abs(endRect.heightPercent - s.heightPercent) >= 0.05;
+    if (changed) {
+      pushUndoSnapshot(undoKey, s);
     }
   };
 
@@ -880,7 +980,14 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
           thumbRect,
           160
         );
-        await onSaveThumbnail(thumbDataUrl);
+        if (sourceType === 'pdf' && onSavePdfPageThumbnail) {
+          await onSavePdfPageThumbnail(selectedPage, thumbDataUrl, pinPdfPageToBar);
+          if (canSaveThumbnail && alsoSetPdfCoverThumb) {
+            await onSaveThumbnail(thumbDataUrl);
+          }
+        } else {
+          await onSaveThumbnail(thumbDataUrl);
+        }
       }
       onClose();
     } catch (err) {
@@ -891,6 +998,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   };
 
   const handleReset = () => {
+    pushUndoSnapshot(undoKey, activeRect);
     if (mode === 'display') {
       setDisplayRect({ ...FULL_RECT });
       if (sourceType === 'pdf') {
@@ -908,6 +1016,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   };
 
   const handleResetAllPdfPages = () => {
+    pushUndoSnapshot(undoKey, displayRect);
     setDraftPageCrops({});
     setDisplayRect({ ...FULL_RECT });
   };
@@ -1013,7 +1122,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                 </button>
               )}
 
-              {canSaveThumbnail && (
+              {canOpenThumbnailTab && (
                 <button
                   type="button"
                   onClick={() => handleSwitchMode('thumbnail')}
@@ -1091,22 +1200,35 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
             )}
           </div>
 
-          <button
-            type="button"
-            onClick={handleReset}
-            className="inline-flex items-center gap-1.5 min-h-[32px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
-          >
-            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>
-              {mode === 'display'
-                ? sourceType === 'pdf'
-                  ? 'Reset Page'
-                  : 'Reset Full Image'
-                : mode === 'capture'
-                ? 'Reset Box'
-                : 'Center Square'}
-            </span>
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={!canUndo || isSaving}
+              onClick={handleUndo}
+              title="Undo last crop or straighten adjustment (Ctrl+Z)"
+              className="inline-flex items-center gap-1.5 min-h-[32px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+            >
+              <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Undo</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleReset}
+              className="inline-flex items-center gap-1.5 min-h-[32px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>
+                {mode === 'display'
+                  ? sourceType === 'pdf'
+                    ? 'Reset Page'
+                    : 'Reset Full Image'
+                  : mode === 'capture'
+                  ? 'Reset Box'
+                  : 'Center Square'}
+              </span>
+            </button>
+          </div>
         </div>
 
         {/* Interactive Image Selection Stage */}
@@ -1387,6 +1509,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                         onChange={(e) => {
                           const v = parseFloat(e.target.value);
                           if (!Number.isNaN(v)) {
+                            pushUndoSnapshot(undoKey, activeRect);
                             const next = clamp(round2(v), -45, 45);
                             const updateAngle = (prev: ImageCropRect): ImageCropRect => ({
                               ...prev,
@@ -1410,6 +1533,15 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                     max={25}
                     step={0.1}
                     value={clamp(rotationDeg, -25, 25)}
+                    onPointerDown={() => {
+                      sliderStartRectRef.current = { ...activeRect };
+                    }}
+                    onPointerUp={() => {
+                      if (sliderStartRectRef.current) {
+                        pushUndoSnapshot(undoKey, sliderStartRectRef.current);
+                        sliderStartRectRef.current = null;
+                      }
+                    }}
                     onChange={(e) => {
                       const next = round2(parseFloat(e.target.value));
                       const updateAngle = (prev: ImageCropRect): ImageCropRect => ({
@@ -1447,6 +1579,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                       <button
                         type="button"
                         onClick={() => {
+                          pushUndoSnapshot(undoKey, activeRect);
                           const resetAngle = (prev: ImageCropRect): ImageCropRect => ({
                             ...prev,
                             rotationDeg: 0,
@@ -1544,13 +1677,40 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                   />
                   <div className="space-y-1 text-[11px] text-slate-600 dark:text-slate-300">
                     <p className="font-semibold text-slate-800 dark:text-white">
-                      Library &amp; Toolbar Icon
+                      {sourceType === 'pdf'
+                        ? `Page ${selectedPage} Thumbnail`
+                        : 'Library & Toolbar Icon'}
                     </p>
                     <p className="font-mono-tabular text-slate-500 dark:text-slate-400">
                       {pixelSummary ? `${pixelSummary.wPx} × ${pixelSummary.hPx} px` : '1:1 Square'}
                     </p>
                   </div>
                 </div>
+
+                {sourceType === 'pdf' && onSavePdfPageThumbnail && (
+                  <div className="space-y-2 pt-1">
+                    <label className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={pinPdfPageToBar}
+                        onChange={(e) => setPinPdfPageToBar(e.target.checked)}
+                        className="mt-0.5 w-3.5 h-3.5 accent-[#0F5C6E]"
+                      />
+                      <span>Pin Page {selectedPage} thumbnail to the Quick-Switch bar</span>
+                    </label>
+                    {canSaveThumbnail && (
+                      <label className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={alsoSetPdfCoverThumb}
+                          onChange={(e) => setAlsoSetPdfCoverThumb(e.target.checked)}
+                          className="mt-0.5 w-3.5 h-3.5 accent-[#0F5C6E]"
+                        />
+                        <span>Also set as main pattern thumbnail in Library</span>
+                      </label>
+                    )}
+                  </div>
+                )}
               </>
             )}
 

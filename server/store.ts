@@ -8,6 +8,7 @@ import type {
   CustomGridData,
   PatternNote,
   PatternSourceType,
+  UserPreferences,
   UserRole,
 } from '../src/types/pattern.ts';
 
@@ -22,6 +23,7 @@ export interface UserRecord {
   resetTokenExpiresAt?: number | null;
   lastActivePatternId: string | null;
   pinnedPatternIds?: string[];
+  preferences?: UserPreferences;
   createdAt: number;
 }
 
@@ -171,6 +173,7 @@ function mapUserRow(row: RowDataPacket): UserRecord {
     pinnedPatternIds: parseJsonCol<string[]>(row.pinned_pattern_ids, []).filter(
       (id): id is string => typeof id === 'string' && id.length > 0
     ),
+    preferences: parseJsonCol<UserPreferences | undefined>(row.preferences_json, undefined),
     createdAt: Number(row.created_at),
   };
 }
@@ -188,7 +191,22 @@ async function createSchemaTables(dbPool: Pool): Promise<void> {
       reset_token_expires_at BIGINT NULL,
       last_active_pattern_id VARCHAR(80) NULL,
       pinned_pattern_ids JSON NULL,
+      preferences_json JSON NULL,
       created_at BIGINT NOT NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await dbPool.execute(`
+    CREATE TABLE IF NOT EXISTS user_sessions (
+      token_hash CHAR(64) NOT NULL PRIMARY KEY,
+      user_id VARCHAR(64) NOT NULL,
+      token_version INT NOT NULL DEFAULT 0,
+      expires_at BIGINT NOT NULL,
+      created_at BIGINT NOT NULL,
+      INDEX idx_user_sessions_user (user_id),
+      INDEX idx_user_sessions_expires (expires_at),
+      CONSTRAINT fk_user_sessions_user
+        FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
@@ -253,6 +271,7 @@ async function createSchemaTables(dbPool: Pool): Promise<void> {
   `);
 
   await ensureColumnExists(dbPool, 'users', 'pinned_pattern_ids', 'JSON NULL');
+  await ensureColumnExists(dbPool, 'users', 'preferences_json', 'JSON NULL');
   await ensureColumnExists(dbPool, 'patterns', 'thumbnail_data_url', 'MEDIUMTEXT NULL');
   await ensureColumnExists(dbPool, 'patterns', 'grid_data_json', 'LONGTEXT NULL');
   await ensureColumnExists(dbPool, 'patterns', 'is_public', 'TINYINT(1) NOT NULL DEFAULT 0');
@@ -612,6 +631,99 @@ export async function setUserPinnedPatterns(userId: string, pinnedPatternIds: st
     ]);
   } catch (err) {
     wrapDbError(err, 'setUserPinnedPatterns');
+  }
+}
+
+export async function setUserPreferences(userId: string, preferences: UserPreferences): Promise<void> {
+  try {
+    const db = await getPool();
+    await db.execute(`UPDATE users SET preferences_json = ? WHERE id = ?`, [
+      JSON.stringify(preferences),
+      userId,
+    ]);
+  } catch (err) {
+    wrapDbError(err, 'setUserPreferences');
+  }
+}
+
+export async function createUserSession(
+  tokenHash: string,
+  userId: string,
+  tokenVersion: number,
+  expiresAt: number
+): Promise<void> {
+  try {
+    const db = await getPool();
+    const now = Date.now();
+    await db.execute(`DELETE FROM user_sessions WHERE expires_at <= ?`, [now]);
+    await db.execute(
+      `INSERT INTO user_sessions (token_hash, user_id, token_version, expires_at, created_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         user_id = VALUES(user_id),
+         token_version = VALUES(token_version),
+         expires_at = VALUES(expires_at)`,
+      [tokenHash, userId, tokenVersion, expiresAt, now]
+    );
+  } catch (err) {
+    wrapDbError(err, 'createUserSession');
+  }
+}
+
+export async function findUserSessionByTokenHash(tokenHash: string): Promise<{
+  user: UserRecord;
+  tokenVersion: number;
+  expiresAt: number;
+} | null> {
+  try {
+    const db = await getPool();
+    const [rows] = await db.execute<RowDataPacket[]>(
+      `SELECT u.*, s.token_version AS session_token_version, s.expires_at AS session_expires_at
+       FROM user_sessions s
+       INNER JOIN users u ON u.id = s.user_id
+       WHERE s.token_hash = ?
+       LIMIT 1`,
+      [tokenHash]
+    );
+    if (rows.length === 0) return null;
+    const row = rows[0];
+    return {
+      user: mapUserRow(row),
+      tokenVersion: Number(row.session_token_version ?? 0),
+      expiresAt: Number(row.session_expires_at ?? 0),
+    };
+  } catch (err) {
+    wrapDbError(err, 'findUserSessionByTokenHash');
+  }
+}
+
+export async function touchUserSession(tokenHash: string, expiresAt: number): Promise<void> {
+  try {
+    const db = await getPool();
+    await db.execute(`UPDATE user_sessions SET expires_at = ? WHERE token_hash = ?`, [
+      expiresAt,
+      tokenHash,
+    ]);
+  } catch (err) {
+    wrapDbError(err, 'touchUserSession');
+  }
+}
+
+export async function deleteUserSessionByTokenHash(tokenHash: string): Promise<void> {
+  try {
+    const db = await getPool();
+    await db.execute(`DELETE FROM user_sessions WHERE token_hash = ?`, [tokenHash]);
+  } catch (err) {
+    wrapDbError(err, 'deleteUserSessionByTokenHash');
+  }
+}
+
+export async function deleteUserSessionsForUser(userId: string): Promise<void> {
+  try {
+    const db = await getPool();
+    await db.execute(`DELETE FROM user_sessions WHERE user_id = ?`, [userId]);
+  } catch (err) {
+    wrapDbError(err, 'deleteUserSessionsForUser');
   }
 }
 
