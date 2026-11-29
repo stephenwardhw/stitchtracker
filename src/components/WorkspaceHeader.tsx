@@ -5,7 +5,9 @@ import {
   FileDown,
   FolderOpen,
   Grid,
+  Maximize2,
   Menu,
+  Minimize2,
   Minus,
   Moon,
   Plus,
@@ -21,7 +23,7 @@ import { getFormattedBuildInfo } from '../utils/buildInfo';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface HeaderActionItem {
-  id: 'import' | 'grid' | 'tutorial' | 'theme' | 'scale' | 'admin' | 'account';
+  id: 'import' | 'grid' | 'tutorial' | 'theme' | 'scale' | 'focus' | 'admin' | 'account';
   label: string;
   title?: string;
   icon: React.ReactNode;
@@ -33,8 +35,10 @@ interface WorkspaceHeaderProps {
   currentUser: AuthUser;
   theme: 'light' | 'dark';
   uiScale: number;
+  focusMode: boolean;
   isExporting: boolean;
   onChangeUiScale: (nextScale: number) => void;
+  onToggleFocusMode: () => void;
   onOpenLibrary: () => void;
   onImportFile: () => void;
   onOpenGridBuilder: () => void;
@@ -50,8 +54,10 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
   currentUser,
   theme,
   uiScale,
+  focusMode,
   isExporting,
   onChangeUiScale,
+  onToggleFocusMode,
   onOpenLibrary,
   onImportFile,
   onOpenGridBuilder,
@@ -62,7 +68,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
   onExportPdf,
 }) => {
   const buildInfo = getFormattedBuildInfo();
-  const [visibleCount, setVisibleCount] = useState<number>(7);
+  const [visibleCount, setVisibleCount] = useState<number>(8);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isScaleOpen, setIsScaleOpen] = useState(false);
 
@@ -117,6 +123,19 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
         icon: <Type className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />,
         onClick: () => setIsScaleOpen((v) => !v),
       },
+      {
+        id: 'focus',
+        label: focusMode ? 'Exit Focus' : 'Focus Mode',
+        title: focusMode
+          ? 'Restore side panels and workspace controls'
+          : 'Collapse side panels and secondary controls for distraction-free knitting',
+        icon: focusMode ? (
+          <Minimize2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+        ) : (
+          <Maximize2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+        ),
+        onClick: onToggleFocusMode,
+      },
     ];
 
     if (currentUser.role === 'admin') {
@@ -141,11 +160,13 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
   }, [
     currentUser.role,
     currentUser.username,
+    focusMode,
     onImportFile,
     onOpenAccount,
     onOpenAdmin,
     onOpenGridBuilder,
     onOpenTutorial,
+    onToggleFocusMode,
     onToggleTheme,
     scalePct,
     theme,

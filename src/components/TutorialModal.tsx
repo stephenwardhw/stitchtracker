@@ -49,9 +49,9 @@ const TUTORIAL_STEPS: TutorialStep[] = [
           'On uploaded images or PDFs, click Crop to trim borders on individual pages or switch to Straighten Line to level tilted charts horizontally. Click Capture to turn a clipped region into a new pattern, click Thumb to pick a square cover or PDF Page Thumbnail for quick switching, or click Pin P# in the PDF bar to pin the current page right onto the Quick-Switch toolbar.',
       },
       {
-        heading: 'UI Display Scaling & Responsive Menu',
+        heading: 'Focus Mode, UI Scaling & Responsive Menu',
         detail:
-          'Adjust button, counter, and text size anytime using Size in the top bar (or inside the Account modal) between 75% and 135%. On narrower screens, any top-bar buttons that do not fit automatically move into Menu.',
+          'Click Focus Mode in the toolbar to collapse the top navigation, secondary controls, and side panels down to compact collapsed strips for distraction-free knitting—click Restore UI anytime to bring everything back. Adjust button and text size anytime using Size (75%–135%), and on narrower screens extra top-bar buttons move into Menu.',
       },
       {
         heading: 'Zoom, Drop Pin & Freehand Scribbles',

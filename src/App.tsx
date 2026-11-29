@@ -172,6 +172,9 @@ export default function App() {
   const [showNoteMarkers, setShowNoteMarkers] = useState<boolean>(
     DEFAULT_USER_PREFERENCES.showNoteMarkers
   );
+  const [focusMode, setFocusMode] = useState<boolean>(
+    Boolean(DEFAULT_USER_PREFERENCES.focusMode)
+  );
   const [mobileSheet, setMobileSheet] = useState<MobileSheet>('none');
   const [isLibraryOpen, setIsLibraryOpen] = useState(false);
   const [isGridBuilderOpen, setIsGridBuilderOpen] = useState(false);
@@ -193,6 +196,9 @@ export default function App() {
   const activeProjectIdRef = useRef<string>('');
   const currentUserRef = useRef<AuthUser | null>(null);
   const prefsHydratedUserIdRef = useRef<string | null>(null);
+  const preFocusPanelsRef = useRef<{ notesCollapsed: boolean; countersCollapsed: boolean } | null>(
+    null
+  );
 
   const activeProject = projects.find((p) => p.id === activeProjectId) || projects[0] || null;
 
@@ -266,8 +272,10 @@ export default function App() {
         : 1
     );
     setRightRailMode(prefs.rightRailMode === 'notes' ? 'notes' : 'counters');
-    setCountersCollapsed(Boolean(prefs.countersCollapsed));
-    setNotesCollapsed(Boolean(prefs.notesCollapsed));
+    const nextFocus = Boolean(prefs.focusMode);
+    setFocusMode(nextFocus);
+    setCountersCollapsed(nextFocus ? true : Boolean(prefs.countersCollapsed));
+    setNotesCollapsed(nextFocus ? true : Boolean(prefs.notesCollapsed));
     setShowCursorTuning(Boolean(prefs.showCursorTuning));
     setShowNoteMarkers(prefs.showNoteMarkers !== false);
   }, []);
@@ -285,6 +293,7 @@ export default function App() {
       notesCollapsed,
       showCursorTuning,
       showNoteMarkers,
+      focusMode,
     };
     setStoredUserPreferences(currentUserId, nextPrefs);
     const timer = window.setTimeout(() => {
@@ -306,7 +315,28 @@ export default function App() {
     notesCollapsed,
     showCursorTuning,
     showNoteMarkers,
+    focusMode,
   ]);
+
+  const handleToggleFocusMode = useCallback(() => {
+    if (!focusMode) {
+      preFocusPanelsRef.current = {
+        notesCollapsed,
+        countersCollapsed,
+      };
+      setFocusMode(true);
+      setNotesCollapsed(true);
+      setCountersCollapsed(true);
+      setIsCalibratingBox(false);
+      setMobileSheet('none');
+    } else {
+      const saved = preFocusPanelsRef.current;
+      preFocusPanelsRef.current = null;
+      setFocusMode(false);
+      setNotesCollapsed(saved ? saved.notesCollapsed : false);
+      setCountersCollapsed(saved ? saved.countersCollapsed : false);
+    }
+  }, [countersCollapsed, focusMode, notesCollapsed]);
 
   const showToast = useCallback((message: string, tone: 'info' | 'error' = 'info') => {
     setToast({ message, tone });
@@ -1177,6 +1207,8 @@ export default function App() {
     setNotesCollapsed(DEFAULT_USER_PREFERENCES.notesCollapsed);
     setShowCursorTuning(DEFAULT_USER_PREFERENCES.showCursorTuning);
     setShowNoteMarkers(DEFAULT_USER_PREFERENCES.showNoteMarkers);
+    setFocusMode(Boolean(DEFAULT_USER_PREFERENCES.focusMode));
+    preFocusPanelsRef.current = null;
     setRightRailMode('split');
     setIsAccountOpen(false);
     setIsLibraryOpen(false);
@@ -1493,35 +1525,41 @@ export default function App() {
         className="hidden"
       />
 
-      {/* Responsive Top Navigation Bar — auto-collapses actions into Menu when space is tight */}
-      <WorkspaceHeader
-        activeProjectName={activeProject.name}
-        currentUser={currentUser}
-        theme={theme}
-        uiScale={uiScale}
-        isExporting={isExporting}
-        onChangeUiScale={setUiScale}
-        onOpenLibrary={() => setIsLibraryOpen(true)}
-        onImportFile={() => quickUploadRef.current?.click()}
-        onOpenGridBuilder={() => {
-          setEditingGridPattern(null);
-          setIsGridBuilderOpen(true);
-        }}
-        onOpenTutorial={() => setIsTutorialOpen(true)}
-        onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
-        onOpenAdmin={() => void navigateTo('/admin')}
-        onOpenAccount={() => setIsAccountOpen(true)}
-        onExportPdf={handleExportPdf}
-      />
+      {/* Responsive Top Navigation Bar — collapsed automatically in Focus Mode */}
+      {!focusMode && (
+        <WorkspaceHeader
+          activeProjectName={activeProject.name}
+          currentUser={currentUser}
+          theme={theme}
+          uiScale={uiScale}
+          focusMode={focusMode}
+          isExporting={isExporting}
+          onChangeUiScale={setUiScale}
+          onToggleFocusMode={handleToggleFocusMode}
+          onOpenLibrary={() => setIsLibraryOpen(true)}
+          onImportFile={() => quickUploadRef.current?.click()}
+          onOpenGridBuilder={() => {
+            setEditingGridPattern(null);
+            setIsGridBuilderOpen(true);
+          }}
+          onOpenTutorial={() => setIsTutorialOpen(true)}
+          onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
+          onOpenAdmin={() => void navigateTo('/admin')}
+          onOpenAccount={() => setIsAccountOpen(true)}
+          onExportPdf={handleExportPdf}
+        />
+      )}
 
       {/* Top Quick-Switch Pattern & PDF Page Thumbnail Toolbar */}
-      <QuickSwitchToolbar
-        pinnedItems={quickSwitchPinnedItems}
-        activeProjectId={activeProject.id}
-        activePageNumber={activeProject.currentPage}
-        onSelectPinnedItem={(patternId, pageNum) => void handleSelectPinnedItem(patternId, pageNum)}
-        onOpenLibrary={() => setIsLibraryOpen(true)}
-      />
+      {!focusMode && (
+        <QuickSwitchToolbar
+          pinnedItems={quickSwitchPinnedItems}
+          activeProjectId={activeProject.id}
+          activePageNumber={activeProject.currentPage}
+          onSelectPinnedItem={(patternId, pageNum) => void handleSelectPinnedItem(patternId, pageNum)}
+          onOpenLibrary={() => setIsLibraryOpen(true)}
+        />
+      )}
 
       {/* Main Split Workspace — desktop split kept down to 400px viewport width */}
       <main className="flex-1 flex flex-col min-[400px]:flex-row min-h-0 overflow-hidden">
@@ -1555,6 +1593,9 @@ export default function App() {
                   formatPinnedEntry(activeProject.id, activeProject.currentPage)
                 )
               }
+              patternName={activeProject.name}
+              focusMode={focusMode}
+              onToggleFocusMode={handleToggleFocusMode}
               onToggleNoteMarkers={() => setShowNoteMarkers((v) => !v)}
               onTogglePinCurrentPage={
                 activeProject.sourceType === 'pdf'
@@ -1583,10 +1624,12 @@ export default function App() {
               onCursorChange={handleCursorChange}
               onSelectNote={(note) => {
                 handleJumpToNote(note);
-                if (window.innerWidth < 400) {
-                  setMobileSheet('notes');
-                } else if (window.innerWidth < 1024 && rightRailMode === 'counters') {
-                  setRightRailMode('split');
+                if (!focusMode) {
+                  if (window.innerWidth < 400) {
+                    setMobileSheet('notes');
+                  } else if (window.innerWidth < 1024 && rightRailMode === 'counters') {
+                    setRightRailMode('split');
+                  }
                 }
               }}
             />
@@ -1724,88 +1767,100 @@ export default function App() {
         </aside>
 
         {/* Compact Side Rail (400px - 1023px): Split View with Counters + Margin Notes right of image */}
-        <aside className="hidden min-[400px]:flex min-[400px]:flex-col lg:hidden w-[196px] sm:w-[272px] md:w-[320px] shrink-0 border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 min-h-0">
-          <div className="px-2 sm:px-3 py-1.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 bg-slate-50/70 dark:bg-slate-900">
-            <div className="grid grid-cols-3 w-full rounded-lg bg-slate-200/70 dark:bg-slate-800 p-0.5">
-              <button
-                type="button"
-                onClick={() => setRightRailMode('split')}
-                className={`py-1 text-[11px] sm:text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                  rightRailMode === 'split'
-                    ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                <span className="sm:hidden">Split</span>
-                <span className="hidden sm:inline">Split View</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setRightRailMode('counters')}
-                className={`py-1 text-[11px] sm:text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                  rightRailMode === 'counters'
-                    ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                Counters
-              </button>
-              <button
-                type="button"
-                onClick={() => setRightRailMode('notes')}
-                className={`py-1 text-[11px] sm:text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                  rightRailMode === 'notes'
-                    ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400'
-                }`}
-              >
-                Notes ({activeProject.notes.length})
-              </button>
-            </div>
-          </div>
+        <aside
+          className={`hidden min-[400px]:flex min-[400px]:flex-col lg:hidden shrink-0 border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 min-h-0 transition-[width] duration-150 ${
+            focusMode ? 'w-[112px] sm:w-[144px]' : 'w-[196px] sm:w-[272px] md:w-[320px]'
+          }`}
+        >
+          {!focusMode && (
+            <>
+              <div className="px-2 sm:px-3 py-1.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 bg-slate-50/70 dark:bg-slate-900">
+                <div className="grid grid-cols-3 w-full rounded-lg bg-slate-200/70 dark:bg-slate-800 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setRightRailMode('split')}
+                    className={`py-1 text-[11px] sm:text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                      rightRailMode === 'split'
+                        ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    <span className="sm:hidden">Split</span>
+                    <span className="hidden sm:inline">Split View</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRightRailMode('counters')}
+                    className={`py-1 text-[11px] sm:text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                      rightRailMode === 'counters'
+                        ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    Counters
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRightRailMode('notes')}
+                    className={`py-1 text-[11px] sm:text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                      rightRailMode === 'notes'
+                        ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }`}
+                  >
+                    Notes ({activeProject.notes.length})
+                  </button>
+                </div>
+              </div>
 
-          <div className="px-2.5 sm:px-3 py-1 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between text-[11px] font-mono-tabular text-slate-400 dark:text-slate-500">
-            <span className="truncate">@{currentUser.username}</span>
-            <span className="shrink-0">
-              {syncStatus === 'pending'
-                ? 'Auto-saving...'
-                : syncStatus === 'saving'
-                ? 'Syncing...'
-                : syncStatus === 'offline'
-                ? 'Offline'
-                : 'Synced'}
-            </span>
-          </div>
+              <div className="px-2.5 sm:px-3 py-1 border-b border-slate-100 dark:border-slate-800/80 flex items-center justify-between text-[11px] font-mono-tabular text-slate-400 dark:text-slate-500">
+                <span className="truncate">@{currentUser.username}</span>
+                <span className="shrink-0">
+                  {syncStatus === 'pending'
+                    ? 'Auto-saving...'
+                    : syncStatus === 'saving'
+                    ? 'Syncing...'
+                    : syncStatus === 'offline'
+                    ? 'Offline'
+                    : 'Synced'}
+                </span>
+              </div>
+            </>
+          )}
 
           <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-            {rightRailMode !== 'notes' && (
+            {(focusMode || rightRailMode !== 'notes') && (
               <div
                 className={
                   countersCollapsed
-                    ? 'shrink-0 border-b border-slate-200 dark:border-slate-800'
+                    ? focusMode
+                      ? 'flex-1 overflow-y-auto border-b border-slate-200 dark:border-slate-800'
+                      : 'shrink-0 border-b border-slate-200 dark:border-slate-800'
                     : rightRailMode === 'counters'
                     ? 'flex-1 overflow-y-auto'
                     : 'shrink-0 border-b border-slate-200 dark:border-slate-800 max-h-[52%] overflow-y-auto'
                 }
               >
-                <div className="px-2.5 py-1 border-b border-slate-100 dark:border-slate-800/70 bg-slate-50/60 dark:bg-slate-900/60 flex items-center justify-between">
-                  <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                    Counters
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setCountersCollapsed((v) => !v)}
-                    aria-label={countersCollapsed ? 'Expand counters panel' : 'Collapse counters panel'}
-                    className="text-[10px] font-semibold text-[#0F5C6E] dark:text-sky-400 hover:underline cursor-pointer"
-                  >
-                    {countersCollapsed ? 'Expand' : 'Collapse'}
-                  </button>
-                </div>
+                {!focusMode && (
+                  <div className="px-2.5 py-1 border-b border-slate-100 dark:border-slate-800/70 bg-slate-50/60 dark:bg-slate-900/60 flex items-center justify-between">
+                    <span className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                      Counters
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setCountersCollapsed((v) => !v)}
+                      aria-label={countersCollapsed ? 'Expand counters panel' : 'Collapse counters panel'}
+                      className="text-[10px] font-semibold text-[#0F5C6E] dark:text-sky-400 hover:underline cursor-pointer"
+                    >
+                      {countersCollapsed ? 'Expand' : 'Collapse'}
+                    </button>
+                  </div>
+                )}
 
                 {countersCollapsed ? (
                   <CollapsedCountersStrip
                     counters={activeProject.counters}
-                    layout="horizontal"
+                    layout={focusMode ? 'vertical' : 'horizontal'}
                     onStepRow={handleStepRow}
                     onStepStitch={handleStepStitch}
                     onCountersChange={handleCountersChange}
@@ -1828,7 +1883,7 @@ export default function App() {
               </div>
             )}
 
-            {rightRailMode !== 'counters' &&
+            {(focusMode || rightRailMode !== 'counters') &&
               (notesCollapsed ? (
                 <div className="shrink-0 border-t border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/60">
                   <CollapsedNotesStrip
@@ -1880,7 +1935,11 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => setMobileSheet((s) => (s === 'counters' ? 'none' : 'counters'))}
+            onClick={() => {
+              if (!focusMode) {
+                setMobileSheet((s) => (s === 'counters' ? 'none' : 'counters'));
+              }
+            }}
             className="min-h-[44px] px-2.5 flex flex-col items-center justify-center rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
           >
             <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400 leading-none">ROW</span>
@@ -1912,32 +1971,36 @@ export default function App() {
             </span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setMobileSheet((s) => (s === 'counters' ? 'none' : 'counters'))}
-            aria-label="Open counters and cursor controls"
-            className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl border cursor-pointer ${
-              mobileSheet === 'counters'
-                ? 'border-[#0F5C6E] bg-[#0F5C6E]/10 text-[#0F5C6E] dark:border-sky-400 dark:bg-sky-400/15 dark:text-sky-300'
-                : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
-            }`}
-          >
-            <SlidersHorizontal className="w-4 h-4" />
-          </button>
+          {!focusMode && (
+            <>
+              <button
+                type="button"
+                onClick={() => setMobileSheet((s) => (s === 'counters' ? 'none' : 'counters'))}
+                aria-label="Open counters and cursor controls"
+                className={`min-w-[44px] min-h-[44px] flex items-center justify-center rounded-xl border cursor-pointer ${
+                  mobileSheet === 'counters'
+                    ? 'border-[#0F5C6E] bg-[#0F5C6E]/10 text-[#0F5C6E] dark:border-sky-400 dark:bg-sky-400/15 dark:text-sky-300'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                }`}
+              >
+                <SlidersHorizontal className="w-4 h-4" />
+              </button>
 
-          <button
-            type="button"
-            onClick={() => setMobileSheet((s) => (s === 'notes' ? 'none' : 'notes'))}
-            aria-label="Open pattern margin notes"
-            className={`min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-xl border text-xs font-semibold cursor-pointer ${
-              mobileSheet === 'notes'
-                ? 'border-[#0F5C6E] bg-[#0F5C6E]/10 text-[#0F5C6E] dark:border-sky-400 dark:bg-sky-400/15 dark:text-sky-300'
-                : 'border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100'
-            }`}
-          >
-            <MessageSquareText className="w-4 h-4" aria-hidden="true" />
-            <span className="font-mono-tabular">{activeProject.notes.length}</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => setMobileSheet((s) => (s === 'notes' ? 'none' : 'notes'))}
+                aria-label="Open pattern margin notes"
+                className={`min-h-[44px] px-3 inline-flex items-center gap-1.5 rounded-xl border text-xs font-semibold cursor-pointer ${
+                  mobileSheet === 'notes'
+                    ? 'border-[#0F5C6E] bg-[#0F5C6E]/10 text-[#0F5C6E] dark:border-sky-400 dark:bg-sky-400/15 dark:text-sky-300'
+                    : 'border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100'
+                }`}
+              >
+                <MessageSquareText className="w-4 h-4" aria-hidden="true" />
+                <span className="font-mono-tabular">{activeProject.notes.length}</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
 

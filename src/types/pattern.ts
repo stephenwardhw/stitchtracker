@@ -98,6 +98,7 @@ export interface UserPreferences {
   notesCollapsed: boolean;
   showCursorTuning: boolean;
   showNoteMarkers: boolean;
+  focusMode?: boolean;
 }
 
 export const DEFAULT_USER_PREFERENCES: UserPreferences = {
@@ -108,6 +109,7 @@ export const DEFAULT_USER_PREFERENCES: UserPreferences = {
   notesCollapsed: false,
   showCursorTuning: false,
   showNoteMarkers: true,
+  focusMode: false,
 };
 
 export interface AuthUser {

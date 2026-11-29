@@ -666,6 +666,8 @@ function sanitizeUserPreferences(
       typeof src.showCursorTuning === 'boolean' ? src.showCursorTuning : fallback.showCursorTuning,
     showNoteMarkers:
       typeof src.showNoteMarkers === 'boolean' ? src.showNoteMarkers : fallback.showNoteMarkers,
+    focusMode:
+      typeof src.focusMode === 'boolean' ? src.focusMode : Boolean(fallback.focusMode),
   };
 }
 
