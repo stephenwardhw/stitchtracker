@@ -32,6 +32,151 @@ const MARGIN_WIDTH_PT: Record<PdfMarginWidthOption, number> = {
 const MARGIN_PAD_TOP = 28;
 const MARGIN_PAD_BOTTOM = 24;
 
+export interface FirstPagePreviewLayout {
+  sheetWidthPt: number;
+  sheetHeightPt: number;
+  contentWidthPt: number;
+  contentHeightPt: number;
+  marginWidthPt: number;
+  imgXPt: number;
+  imgYFromTopPt: number;
+  imgWidthPt: number;
+  imgHeightPt: number;
+  mappedNotes: Array<{
+    id: string;
+    yPercent: number;
+    text: string;
+    rowNumber?: number | null;
+    stitchNumber?: number | null;
+  }>;
+}
+
+export function computeFirstPagePreviewLayout(params: {
+  sourceType: 'pdf' | 'image';
+  imgWidthPx: number;
+  imgHeightPx: number;
+  hasActiveCrop: boolean;
+  pdfBaseWidthPt?: number;
+  pdfBaseHeightPt?: number;
+  page1Notes: PatternNote[];
+  options: PdfExportOptions;
+}): FirstPagePreviewLayout {
+  const {
+    sourceType,
+    imgWidthPx,
+    imgHeightPx,
+    hasActiveCrop,
+    pdfBaseWidthPt,
+    pdfBaseHeightPt,
+    page1Notes,
+    options,
+  } = params;
+
+  const safeImgW = Math.max(1, imgWidthPx);
+  const safeImgH = Math.max(1, imgHeightPx);
+  const marginWidthPt = MARGIN_WIDTH_PT[options.marginWidth] ?? MARGIN_WIDTH_PT.standard;
+  const fixedSheetSize =
+    options.pageSize !== 'auto' ? PAGE_DIMENSIONS_PT[options.pageSize] : undefined;
+
+  if (fixedSheetSize) {
+    const [sheetWidthPt, sheetHeightPt] = fixedSheetSize;
+    const contentWidthPt = Math.max(160, sheetWidthPt - marginWidthPt);
+    const contentHeightPt = sheetHeightPt;
+    const pad = sourceType === 'pdf' ? (hasActiveCrop ? 18 : 16) : 20;
+    const maxImgW = Math.max(80, contentWidthPt - pad * 2);
+    const maxImgH = Math.max(120, contentHeightPt - pad * 2);
+    const fitScale = Math.min(maxImgW / safeImgW, maxImgH / safeImgH);
+    const imgWidthPt = safeImgW * fitScale;
+    const imgHeightPt = safeImgH * fitScale;
+    const imgXPt = (contentWidthPt - imgWidthPt) / 2;
+    const imgYFromTopPt = pad;
+
+    const mappedNotes = page1Notes.map((n) => {
+      const noteYFromTop = pad + (n.yPercent / 100) * imgHeightPt;
+      return {
+        id: n.id,
+        yPercent: Math.max(2, Math.min(98, (noteYFromTop / contentHeightPt) * 100)),
+        text: n.text,
+        rowNumber: n.rowNumber,
+        stitchNumber: n.stitchNumber,
+      };
+    });
+
+    return {
+      sheetWidthPt,
+      sheetHeightPt,
+      contentWidthPt,
+      contentHeightPt,
+      marginWidthPt,
+      imgXPt,
+      imgYFromTopPt,
+      imgWidthPt,
+      imgHeightPt,
+      mappedNotes,
+    };
+  }
+
+  if (sourceType === 'pdf') {
+    const baseW = Math.max(1, pdfBaseWidthPt || safeImgW);
+    const baseH = Math.max(1, pdfBaseHeightPt || safeImgH);
+    const contentWidthPt = hasActiveCrop ? Math.max(400, baseW) : baseW;
+    const contentHeightPt = hasActiveCrop
+      ? Math.max(200, contentWidthPt * (safeImgH / safeImgW))
+      : baseH;
+
+    return {
+      sheetWidthPt: contentWidthPt + marginWidthPt,
+      sheetHeightPt: contentHeightPt,
+      contentWidthPt,
+      contentHeightPt,
+      marginWidthPt,
+      imgXPt: 0,
+      imgYFromTopPt: 0,
+      imgWidthPt: contentWidthPt,
+      imgHeightPt: contentHeightPt,
+      mappedNotes: page1Notes.map((n) => ({
+        id: n.id,
+        yPercent: n.yPercent,
+        text: n.text,
+        rowNumber: n.rowNumber,
+        stitchNumber: n.stitchNumber,
+      })),
+    };
+  }
+
+  const targetImgWidth = 560;
+  const pad = 28;
+  const scale = targetImgWidth / safeImgW;
+  const imgWidthPt = targetImgWidth;
+  const imgHeightPt = safeImgH * scale;
+  const contentWidthPt = targetImgWidth + pad * 2;
+  const contentHeightPt = Math.max(760, imgHeightPt + pad * 2);
+
+  const mappedNotes = page1Notes.map((n) => {
+    const noteYFromTopOnPage = pad + (n.yPercent / 100) * imgHeightPt;
+    return {
+      id: n.id,
+      yPercent: Math.max(2, Math.min(98, (noteYFromTopOnPage / contentHeightPt) * 100)),
+      text: n.text,
+      rowNumber: n.rowNumber,
+      stitchNumber: n.stitchNumber,
+    };
+  });
+
+  return {
+    sheetWidthPt: contentWidthPt + marginWidthPt,
+    sheetHeightPt: contentHeightPt,
+    contentWidthPt,
+    contentHeightPt,
+    marginWidthPt,
+    imgXPt: pad,
+    imgYFromTopPt: pad,
+    imgWidthPt,
+    imgHeightPt,
+    mappedNotes,
+  };
+}
+
 /**
  * Standard Helvetica uses WinAnsi encoding; normalize common typography and strip unsupported glyphs
  * so pdf-lib never throws during export.

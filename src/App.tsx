@@ -2833,6 +2833,7 @@ export default function App() {
         noteCount={activeProject.notes.length}
         pageCount={activeProject.pageCount}
         isExporting={isExporting}
+        previewProject={activeProject}
         onClose={() => setIsExportModalOpen(false)}
         onConfirm={handleConfirmExportPdf}
       />

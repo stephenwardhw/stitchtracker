@@ -11,6 +11,8 @@ export interface RenderedPdfPageImage {
   width: number;
   height: number;
   pageCount: number;
+  baseWidthPt: number;
+  baseHeightPt: number;
 }
 
 export async function renderPdfPageToPngBuffer(
@@ -55,6 +57,8 @@ export async function renderPdfPageToPngBuffer(
       width: canvas.width,
       height: canvas.height,
       pageCount: totalPages,
+      baseWidthPt: baseViewport.width,
+      baseHeightPt: baseViewport.height,
     };
   } finally {
     if (doc) {
