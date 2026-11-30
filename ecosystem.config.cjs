@@ -2,26 +2,55 @@ const fs = require('fs');
 const path = require('path');
 
 function readBuildInfo() {
+  let version = '';
+  let buildNumber = 1;
+  let builtAt = '';
+
   try {
     const raw = fs.readFileSync(path.join(__dirname, 'build-info.json'), 'utf8');
     const parsed = JSON.parse(raw);
-    return {
-      buildNumber: typeof parsed.buildNumber === 'number' ? parsed.buildNumber : 1,
-      builtAt: parsed.builtAt || '',
-    };
+    if (typeof parsed.buildNumber === 'number') {
+      buildNumber = parsed.buildNumber;
+    }
+    if (typeof parsed.version === 'string' && parsed.version.trim()) {
+      version = parsed.version.trim();
+    }
+    if (typeof parsed.builtAt === 'string') {
+      builtAt = parsed.builtAt;
+    }
   } catch {
-    return { buildNumber: 1, builtAt: '' };
+    // ignore missing/malformed build-info.json
   }
+
+  if (!version) {
+    try {
+      const pkgRaw = fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8');
+      const pkg = JSON.parse(pkgRaw);
+      if (typeof pkg.version === 'string' && pkg.version.trim()) {
+        version = pkg.version.trim();
+      }
+    } catch {
+      // ignore missing/malformed package.json
+    }
+  }
+
+  return {
+    version: version || `1.0.${buildNumber}`,
+    buildNumber,
+    builtAt,
+  };
 }
 
-const { buildNumber, builtAt } = readBuildInfo();
+const { version, buildNumber, builtAt } = readBuildInfo();
 
 module.exports = {
   apps: [
     {
       name: 'stitch',
-      script: './node_modules/tsx/dist/cli.mjs',
-      args: 'server.ts',
+      version,
+      script: './server.ts',
+      interpreter: 'node',
+      interpreter_args: '--import tsx',
       cwd: __dirname,
       instances: 1,
       exec_mode: 'fork',
@@ -34,6 +63,7 @@ module.exports = {
       env: {
         NODE_ENV: 'production',
         PORT: '3006',
+        APP_VERSION: version,
         BUILD_NUMBER: String(buildNumber),
         BUILT_AT: builtAt,
       },

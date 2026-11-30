@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Check,
   ChevronLeft,
@@ -1066,9 +1067,9 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     }
   };
 
-  return (
+  const modalNode = (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-2 sm:p-4"
+      className="fixed inset-0 z-50 h-full w-full flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-2 sm:p-4 overflow-hidden"
       role="dialog"
       aria-modal="true"
       aria-labelledby="image-crop-modal-title"
@@ -1077,11 +1078,11 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
       }}
     >
       <div
-        className="w-full max-w-[min(56rem,100%)] max-h-[min(94dvh,100%)] flex flex-col rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl overflow-hidden"
+        className="w-full max-w-[min(56rem,100%)] max-h-[min(88dvh,100%)] flex flex-col rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}
-        <div className="px-4 sm:px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2.5 shrink-0">
+        <div className="px-4 sm:px-5 py-2.5 sm:py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2.5 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <Crop className="w-5 h-5 text-[#0F5C6E] dark:text-sky-400 shrink-0" aria-hidden="true" />
             <div className="min-w-0">
@@ -1283,7 +1284,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                   referrerPolicy="no-referrer"
                   draggable={false}
                   onLoad={handleImageLoad}
-                  className="block max-w-full max-h-[42dvh] md:max-h-[max(160px,min(54dvh,calc(94dvh-15rem)))] w-auto h-auto pointer-events-none"
+                  className="block max-w-full max-h-[34dvh] md:max-h-[max(140px,min(48dvh,calc(88dvh-15rem)))] w-auto h-auto pointer-events-none"
                 />
 
                 {/* Selected Crop Frame with Dimmed Outside Scrim */}
@@ -1751,7 +1752,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
         </div>
 
         {/* Modal Footer */}
-        <div className="px-4 sm:px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/80 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
+        <div className="px-4 sm:px-5 py-2.5 sm:py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/80 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
           <p className="hidden sm:block text-xs text-slate-500 dark:text-slate-400">
             {supportsStraighten && displayTool === 'straighten'
               ? 'Click and drag along a horizontal row or chart edge to level the image.'
@@ -1763,7 +1764,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
               type="button"
               disabled={isSaving}
               onClick={onClose}
-              className="min-h-[40px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 cursor-pointer disabled:opacity-40"
+              className="min-h-[36px] sm:min-h-[40px] px-4 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 cursor-pointer disabled:opacity-40"
             >
               Cancel
             </button>
@@ -1774,7 +1775,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                 disabled={isSaving || !natSize || isRenderingPage || !activeBuffer}
                 onClick={handleCopyClip}
                 title="Copy this region to paste onto another pattern"
-                className="min-h-[40px] px-3.5 inline-flex items-center gap-1.5 rounded-xl border border-[#0F5C6E]/35 dark:border-sky-400/35 bg-[#0F5C6E]/8 dark:bg-sky-500/15 hover:bg-[#0F5C6E]/15 dark:hover:bg-sky-500/25 text-[#0F5C6E] dark:text-sky-200 text-xs font-semibold cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                className="min-h-[36px] sm:min-h-[40px] px-3.5 inline-flex items-center gap-1.5 rounded-xl border border-[#0F5C6E]/35 dark:border-sky-400/35 bg-[#0F5C6E]/8 dark:bg-sky-500/15 hover:bg-[#0F5C6E]/15 dark:hover:bg-sky-500/25 text-[#0F5C6E] dark:text-sky-200 text-xs font-semibold cursor-pointer disabled:opacity-40 whitespace-nowrap"
               >
                 <ClipboardCopy className="w-4 h-4" aria-hidden="true" />
                 <span>Copy Clip</span>
@@ -1792,7 +1793,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                   (mode === 'capture' && !captureName.trim())
                 }
                 onClick={handleConfirm}
-                className="min-h-[40px] px-4 inline-flex items-center gap-1.5 rounded-xl bg-[#0F5C6E] hover:bg-[#0D4B59] text-white text-xs font-semibold cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                className="min-h-[36px] sm:min-h-[40px] px-4 inline-flex items-center gap-1.5 rounded-xl bg-[#0F5C6E] hover:bg-[#0D4B59] text-white text-xs font-semibold cursor-pointer disabled:opacity-40 whitespace-nowrap"
               >
                 <Check className="w-4 h-4" aria-hidden="true" />
                 <span>
@@ -1819,4 +1820,6 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalNode, document.body) : modalNode;
 };
