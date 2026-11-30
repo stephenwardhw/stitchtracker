@@ -49,6 +49,7 @@ interface DewarpDragSession {
   startPct: { x: number; y: number };
   startDewarp: BookDewarpConfig;
   startRect: ImageCropRect;
+  latestDewarp?: BookDewarpConfig | null;
 }
 
 export interface CapturePatternPayload {
@@ -110,6 +111,7 @@ interface DragSession {
   startY: number;
   startRect: ImageCropRect;
   drawOriginPct: { x: number; y: number };
+  latestRect?: ImageCropRect;
 }
 
 interface HorizonLineDraft {
@@ -301,6 +303,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   const horizonOriginRef = useRef<{ xPct: number; yPct: number } | null>(null);
   const undoStacksRef = useRef<Record<string, ImageCropRect[]>>({});
   const sliderStartRectRef = useRef<ImageCropRect | null>(null);
+  const sliderLatestRectRef = useRef<ImageCropRect | null>(null);
   const thumbInitializedRef = useRef(false);
   const captureNameEditedRef = useRef(false);
   const pdfPageCacheRef = useRef<Map<number, { buffer: ArrayBuffer; pageCount: number }>>(new Map());
@@ -363,7 +366,11 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     if (sourceType === 'pdf' && initialPageCrops) {
       for (const [k, v] of Object.entries(initialPageCrops)) {
         if (v && !isEssentiallyFullRect(v)) {
-          initialMap[k] = { ...v, rotationDeg: v.rotationDeg ?? 0 };
+          initialMap[k] = {
+            ...v,
+            rotationDeg: v.rotationDeg ?? 0,
+            dewarp: v.dewarp ? cloneBookDewarp(v.dewarp) : null,
+          };
         }
       }
     }
@@ -386,12 +393,20 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
 
     setDisplayRect(
       activeExistingCrop
-        ? { ...activeExistingCrop, rotationDeg: activeExistingCrop.rotationDeg ?? 0 }
+        ? {
+            ...activeExistingCrop,
+            rotationDeg: activeExistingCrop.rotationDeg ?? 0,
+            dewarp: activeExistingCrop.dewarp ? cloneBookDewarp(activeExistingCrop.dewarp) : null,
+          }
         : { ...FULL_RECT }
     );
     setCaptureRect(
       activeExistingCrop && !isEssentiallyFullRect(activeExistingCrop)
-        ? { ...activeExistingCrop, rotationDeg: activeExistingCrop.rotationDeg ?? 0 }
+        ? {
+            ...activeExistingCrop,
+            rotationDeg: activeExistingCrop.rotationDeg ?? 0,
+            dewarp: activeExistingCrop.dewarp ? cloneBookDewarp(activeExistingCrop.dewarp) : null,
+          }
         : { ...DEFAULT_CAPTURE_RECT }
     );
     setCaptureName(buildDefaultCaptureName(patternName, sourceType, startPage));
@@ -984,7 +999,9 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
         next[drag.handle] = round2(clamp(drag.startDewarp[drag.handle] + deltaCurve, -30, 30));
       }
 
-      applyDewarpUpdate(next);
+      const cleanedNext = isDewarpActive(next) ? next : null;
+      drag.latestDewarp = cleanedNext;
+      applyDewarpUpdate(cleanedNext);
       return;
     }
 
@@ -1034,6 +1051,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
             dewarp: activeDewarpRaw,
           };
 
+    session.latestRect = nextRect;
     setActiveRect(nextRect);
   };
 
@@ -1046,7 +1064,9 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
       } catch {
         // ignore
       }
-      if (!areDewarpsEqual(finishedDewarp.startRect.dewarp, activeDewarpRaw)) {
+      const finalDewarp =
+        finishedDewarp.latestDewarp !== undefined ? finishedDewarp.latestDewarp : activeDewarpRaw;
+      if (!areDewarpsEqual(finishedDewarp.startRect.dewarp, finalDewarp)) {
         pushUndoSnapshot(undoKey, finishedDewarp.startRect);
       }
       return;
@@ -1091,7 +1111,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     } catch {
       // ignore
     }
-    const endRect = activeRect;
+    const endRect = finishedSession.latestRect ?? activeRect;
     const s = finishedSession.startRect;
     const changed =
       Math.abs(endRect.xPercent - s.xPercent) >= 0.05 ||
@@ -1108,7 +1128,10 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     if (isEssentiallyFullRect(displayRect)) {
       delete merged[String(selectedPage)];
     } else {
-      merged[String(selectedPage)] = { ...displayRect };
+      merged[String(selectedPage)] = {
+        ...displayRect,
+        dewarp: displayRect.dewarp ? cloneBookDewarp(displayRect.dewarp) : null,
+      };
     }
     return merged;
   };
@@ -1122,7 +1145,13 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     setDraftPageCrops(merged);
     const nextRect = merged[String(clamped)];
     setDisplayRect(
-      nextRect ? { ...nextRect, rotationDeg: nextRect.rotationDeg ?? 0 } : { ...FULL_RECT }
+      nextRect
+        ? {
+            ...nextRect,
+            rotationDeg: nextRect.rotationDeg ?? 0,
+            dewarp: nextRect.dewarp ? cloneBookDewarp(nextRect.dewarp) : null,
+          }
+        : { ...FULL_RECT }
     );
     if (!captureNameEditedRef.current) {
       setCaptureName(buildDefaultCaptureName(patternName, sourceType, clamped));
@@ -1253,7 +1282,14 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   };
 
   const handleResetAllPdfPages = () => {
-    pushUndoSnapshot(undoKey, displayRect);
+    for (const [pageKey, pageRect] of Object.entries(draftPageCrops)) {
+      if (Number(pageKey) !== selectedPage && pageRect && !isEssentiallyFullRect(pageRect)) {
+        pushUndoSnapshot(`display:${pageKey}`, pageRect);
+      }
+    }
+    if (!isEssentiallyFullRect(displayRect)) {
+      pushUndoSnapshot(undoKey, displayRect);
+    }
     setDraftPageCrops({});
     setDisplayRect({ ...FULL_RECT });
   };
@@ -1461,11 +1497,15 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
               type="button"
               disabled={!canUndo || isSaving}
               onClick={handleUndo}
-              title="Undo last crop or straighten adjustment (Ctrl+Z)"
+              title={
+                sourceType === 'pdf'
+                  ? `Undo last adjustment on PDF page ${selectedPage} (Ctrl+Z)`
+                  : 'Undo last crop or straighten adjustment (Ctrl+Z)'
+              }
               className="inline-flex items-center gap-1.5 min-h-[32px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
             >
               <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Undo</span>
+              <span>{sourceType === 'pdf' ? `Undo Page ${selectedPage}` : 'Undo'}</span>
             </button>
 
             <button
@@ -1832,15 +1872,27 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                         ? 'No PDF pages cropped yet'
                         : `${editedPdfPageCount} ${editedPdfPageCount === 1 ? 'page' : 'pages'} adjusted`}
                     </span>
-                    {editedPdfPageCount > 0 && (
+                    <div className="flex items-center gap-2 shrink-0">
                       <button
                         type="button"
-                        onClick={handleResetAllPdfPages}
-                        className="font-semibold text-red-600 dark:text-red-400 hover:underline cursor-pointer shrink-0"
+                        disabled={!canUndo || isSaving}
+                        onClick={handleUndo}
+                        title={`Undo last crop or distortion adjustment on page ${selectedPage} (Ctrl+Z)`}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
                       >
-                        Reset All
+                        <Undo2 className="w-3 h-3" aria-hidden="true" />
+                        <span>Undo</span>
                       </button>
-                    )}
+                      {editedPdfPageCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={handleResetAllPdfPages}
+                          className="font-semibold text-red-600 dark:text-red-400 hover:underline cursor-pointer shrink-0"
+                        >
+                          Reset All
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
 
@@ -1852,18 +1904,30 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                         <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>Page Curve &amp; Spine</span>
                       </span>
-                      {hasActiveDewarp && (
+                      <div className="flex items-center gap-2 shrink-0">
                         <button
                           type="button"
-                          onClick={() => {
-                            pushUndoSnapshot(undoKey, activeRect);
-                            applyDewarpUpdate(null);
-                          }}
-                          className="text-[11px] font-semibold text-violet-700 dark:text-violet-300 hover:underline cursor-pointer"
+                          disabled={!canUndo || isSaving}
+                          onClick={handleUndo}
+                          title="Undo last distortion adjustment (Ctrl+Z)"
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-violet-700 dark:text-violet-300 hover:underline disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
                         >
-                          Reset Grid
+                          <Undo2 className="w-3 h-3" aria-hidden="true" />
+                          <span>Undo</span>
                         </button>
-                      )}
+                        {hasActiveDewarp && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              pushUndoSnapshot(undoKey, activeRect);
+                              applyDewarpUpdate(null);
+                            }}
+                            className="text-[11px] font-semibold text-violet-700 dark:text-violet-300 hover:underline cursor-pointer"
+                          >
+                            Reset Grid
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     {(
@@ -1896,17 +1960,39 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                                 ...activeRect,
                                 dewarp: activeDewarpRaw ? cloneBookDewarp(activeDewarpRaw) : null,
                               };
+                              sliderLatestRectRef.current = null;
                             }}
                             onPointerUp={() => {
-                              if (sliderStartRectRef.current) {
+                              if (
+                                sliderStartRectRef.current &&
+                                sliderLatestRectRef.current &&
+                                !areDewarpsEqual(
+                                  sliderStartRectRef.current.dewarp,
+                                  sliderLatestRectRef.current.dewarp
+                                )
+                              ) {
                                 pushUndoSnapshot(undoKey, sliderStartRectRef.current);
-                                sliderStartRectRef.current = null;
                               }
+                              sliderStartRectRef.current = null;
+                              sliderLatestRectRef.current = null;
+                            }}
+                            onPointerCancel={() => {
+                              sliderStartRectRef.current = null;
+                              sliderLatestRectRef.current = null;
                             }}
                             onChange={(e) => {
                               const nextVal = round2(parseFloat(e.target.value));
                               const base = cloneBookDewarp(activeDewarpRaw);
                               base[item.key] = Math.abs(nextVal) < 0.15 ? 0 : nextVal;
+                              const cleaned = isDewarpActive(base) ? base : null;
+                              if (!sliderStartRectRef.current) {
+                                pushUndoSnapshot(undoKey, activeRect);
+                              } else {
+                                sliderLatestRectRef.current = {
+                                  ...activeRect,
+                                  dewarp: cleaned,
+                                };
+                              }
                               applyDewarpUpdate(base);
                             }}
                             aria-label={`Adjust ${item.label}`}
@@ -1970,19 +2056,44 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                       step={0.1}
                       value={clamp(rotationDeg, -25, 25)}
                       onPointerDown={() => {
-                        sliderStartRectRef.current = { ...activeRect };
+                        sliderStartRectRef.current = {
+                          ...activeRect,
+                          dewarp: activeDewarpRaw ? cloneBookDewarp(activeDewarpRaw) : null,
+                        };
+                        sliderLatestRectRef.current = null;
                       }}
                       onPointerUp={() => {
-                        if (sliderStartRectRef.current) {
+                        if (
+                          sliderStartRectRef.current &&
+                          sliderLatestRectRef.current &&
+                          Math.abs(
+                            (sliderStartRectRef.current.rotationDeg ?? 0) -
+                              (sliderLatestRectRef.current.rotationDeg ?? 0)
+                          ) >= 0.05
+                        ) {
                           pushUndoSnapshot(undoKey, sliderStartRectRef.current);
-                          sliderStartRectRef.current = null;
                         }
+                        sliderStartRectRef.current = null;
+                        sliderLatestRectRef.current = null;
+                      }}
+                      onPointerCancel={() => {
+                        sliderStartRectRef.current = null;
+                        sliderLatestRectRef.current = null;
                       }}
                       onChange={(e) => {
                         const next = round2(parseFloat(e.target.value));
+                        const nextRot = Math.abs(next) < 0.05 ? 0 : next;
+                        if (!sliderStartRectRef.current) {
+                          pushUndoSnapshot(undoKey, activeRect);
+                        } else {
+                          sliderLatestRectRef.current = {
+                            ...activeRect,
+                            rotationDeg: nextRot,
+                          };
+                        }
                         const updateAngle = (prev: ImageCropRect): ImageCropRect => ({
                           ...prev,
-                          rotationDeg: Math.abs(next) < 0.05 ? 0 : next,
+                          rotationDeg: nextRot,
                         });
                         if (mode === 'capture') {
                           setCaptureRect(updateAngle);
