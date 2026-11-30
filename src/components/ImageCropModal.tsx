@@ -1068,7 +1068,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/60 backdrop-blur-xs p-0 sm:p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-2 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="image-crop-modal-title"
@@ -1077,11 +1077,11 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
       }}
     >
       <div
-        className="w-full sm:max-w-4xl max-h-[92dvh] flex flex-col rounded-t-3xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl overflow-hidden"
+        className="w-full max-w-[min(56rem,100%)] max-h-[min(94dvh,100%)] flex flex-col rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}
-        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
+        <div className="px-4 sm:px-5 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2.5 shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <Crop className="w-5 h-5 text-[#0F5C6E] dark:text-sky-400 shrink-0" aria-hidden="true" />
             <div className="min-w-0">
@@ -1123,9 +1123,9 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
         </div>
 
         {/* Mode Switcher, PDF Page Selector & Instructions */}
-        <div className="px-5 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/75 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex rounded-lg bg-slate-200/75 dark:bg-slate-800 p-0.5 text-xs">
+        <div className="px-4 sm:px-5 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50/75 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <div className="inline-flex flex-wrap max-w-full rounded-lg bg-slate-200/75 dark:bg-slate-800 p-0.5 text-xs gap-0.5">
               <button
                 type="button"
                 onClick={() => handleSwitchMode('display')}
@@ -1264,8 +1264,8 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
         </div>
 
         {/* Interactive Image Selection Stage */}
-        <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden bg-slate-100 dark:bg-slate-950">
-          <div className="flex-1 min-w-0 min-h-[260px] p-4 sm:p-6 flex items-center justify-center overflow-auto">
+        <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-y-auto md:overflow-hidden bg-slate-100 dark:bg-slate-950">
+          <div className="shrink-0 md:shrink md:flex-1 md:min-w-0 md:min-h-0 p-3 sm:p-5 flex overflow-auto">
             {sourceUrl && !isRenderingPage ? (
               <div
                 ref={stageWrapRef}
@@ -1274,7 +1274,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                 onPointerUp={finishDrag}
                 onPointerCancel={finishDrag}
                 style={{ touchAction: 'none' }}
-                className="relative inline-block overflow-hidden rounded-lg border border-slate-300 dark:border-slate-700 bg-white shadow-sm select-none cursor-crosshair"
+                className="relative inline-block m-auto max-w-full overflow-hidden rounded-lg border border-slate-300 dark:border-slate-700 bg-white shadow-sm select-none cursor-crosshair"
               >
                 <img
                   ref={imgRef}
@@ -1283,7 +1283,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                   referrerPolicy="no-referrer"
                   draggable={false}
                   onLoad={handleImageLoad}
-                  className="block max-w-full max-h-[54vh] w-auto h-auto pointer-events-none"
+                  className="block max-w-full max-h-[42dvh] md:max-h-[max(160px,min(54dvh,calc(94dvh-15rem)))] w-auto h-auto pointer-events-none"
                 />
 
                 {/* Selected Crop Frame with Dimmed Outside Scrim */}
@@ -1422,11 +1422,11 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                 )}
               </div>
             ) : error && !isRenderingPage ? (
-              <p className="text-xs text-red-600 dark:text-red-400 text-center max-w-sm">
+              <p className="m-auto text-xs text-red-600 dark:text-red-400 text-center max-w-sm">
                 {error}
               </p>
             ) : (
-              <p className="text-xs text-slate-500 dark:text-slate-400">
+              <p className="m-auto text-xs text-slate-500 dark:text-slate-400">
                 {sourceType === 'pdf'
                   ? `Rendering PDF page ${selectedPage}...`
                   : 'Loading image...'}
@@ -1435,7 +1435,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
           </div>
 
           {/* Right Info / Capture / Live Thumbnail Preview Sidebar */}
-          <aside className="w-full md:w-64 shrink-0 border-t md:border-t-0 md:border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-4 overflow-y-auto">
+          <aside className="w-full md:w-64 md:shrink-0 border-t md:border-t-0 md:border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 sm:p-4 space-y-3.5 md:overflow-y-auto">
             {supportsStraighten ? (
               <>
                 <div className="space-y-1.5">
@@ -1751,14 +1751,14 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
         </div>
 
         {/* Modal Footer */}
-        <div className="px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/80 flex items-center justify-between gap-3 shrink-0">
+        <div className="px-4 sm:px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/80 flex flex-wrap items-center justify-between gap-2.5 shrink-0">
           <p className="hidden sm:block text-xs text-slate-500 dark:text-slate-400">
             {supportsStraighten && displayTool === 'straighten'
               ? 'Click and drag along a horizontal row or chart edge to level the image.'
               : 'Drag inside to reposition, drag handles to resize, or drag outside to draw a new box.'}
           </p>
 
-          <div className="flex items-center gap-2 ml-auto">
+          <div className="flex flex-wrap items-center justify-end gap-2 ml-auto">
             <button
               type="button"
               disabled={isSaving}

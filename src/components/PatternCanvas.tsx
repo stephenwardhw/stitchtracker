@@ -1019,9 +1019,25 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
     widthPercent = Math.max(8, Math.min(80, Number(widthPercent.toFixed(2))));
     heightPercent = Math.max(8, Math.min(80, Number(heightPercent.toFixed(2))));
 
+    let nextX = (100 - widthPercent) / 2;
+    let nextY = (100 - heightPercent) / 2;
+    const container = scrollContainerRef.current;
+    if (container && stage) {
+      const cRect = container.getBoundingClientRect();
+      const sRect = stage.getBoundingClientRect();
+      if (sRect.width > 0 && sRect.height > 0 && cRect.width > 0 && cRect.height > 0) {
+        const viewCenterX = cRect.left + cRect.width / 2;
+        const viewCenterY = cRect.top + cRect.height / 2;
+        const viewXPct = ((viewCenterX - sRect.left) / sRect.width) * 100 - widthPercent / 2;
+        const viewYPct = ((viewCenterY - sRect.top) / sRect.height) * 100 - heightPercent / 2;
+        nextX = Math.max(0, Math.min(100 - widthPercent, viewXPct));
+        nextY = Math.max(0, Math.min(100 - heightPercent, viewYPct));
+      }
+    }
+
     setClipRect({
-      xPercent: Number(((100 - widthPercent) / 2).toFixed(2)),
-      yPercent: Number(((100 - heightPercent) / 2).toFixed(2)),
+      xPercent: Number(nextX.toFixed(2)),
+      yPercent: Number(nextY.toFixed(2)),
       widthPercent,
       heightPercent,
     });
