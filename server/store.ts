@@ -6,8 +6,11 @@ import type {
   CounterState,
   CursorState,
   CustomGridData,
+  KnittingProject,
+  LibraryFolder,
   PatternNote,
   PatternSourceType,
+  ProjectPatternStateSnapshot,
   UserPreferences,
   UserRole,
 } from '../src/types/pattern.ts';
@@ -22,6 +25,7 @@ export interface UserRecord {
   resetTokenHash?: string | null;
   resetTokenExpiresAt?: number | null;
   lastActivePatternId: string | null;
+  lastActiveProjectId?: string | null;
   pinnedPatternIds?: string[];
   preferences?: UserPreferences;
   createdAt: number;
@@ -35,6 +39,7 @@ export interface PatternMetadataRecord {
   mimeType: string;
   pageCount: number;
   thumbnailDataUrl?: string | null;
+  folderId?: string | null;
   hasGridData?: boolean;
   isPublic?: boolean;
   sharedWithUserIds: string[];
@@ -170,6 +175,7 @@ function mapUserRow(row: RowDataPacket): UserRecord {
         ? Number(row.reset_token_expires_at)
         : null,
     lastActivePatternId: row.last_active_pattern_id ? String(row.last_active_pattern_id) : null,
+    lastActiveProjectId: row.last_active_project_id ? String(row.last_active_project_id) : null,
     pinnedPatternIds: parseJsonCol<string[]>(row.pinned_pattern_ids, []).filter(
       (id): id is string => typeof id === 'string' && id.length > 0
     ),
@@ -190,6 +196,7 @@ async function createSchemaTables(dbPool: Pool): Promise<void> {
       reset_token_hash VARCHAR(128) NULL,
       reset_token_expires_at BIGINT NULL,
       last_active_pattern_id VARCHAR(80) NULL,
+      last_active_project_id VARCHAR(80) NULL,
       pinned_pattern_ids JSON NULL,
       preferences_json JSON NULL,
       created_at BIGINT NOT NULL
@@ -270,6 +277,57 @@ async function createSchemaTables(dbPool: Pool): Promise<void> {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
+  await dbPool.execute(`
+    CREATE TABLE IF NOT EXISTS library_folders (
+      id VARCHAR(80) NOT NULL PRIMARY KEY,
+      user_id VARCHAR(64) NOT NULL,
+      name VARCHAR(120) NOT NULL,
+      parent_id VARCHAR(80) NULL,
+      created_at BIGINT NOT NULL,
+      updated_at BIGINT NOT NULL,
+      INDEX idx_library_folders_user (user_id),
+      INDEX idx_library_folders_parent (parent_id),
+      CONSTRAINT fk_library_folders_user
+        FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
+      CONSTRAINT fk_library_folders_parent
+        FOREIGN KEY (parent_id) REFERENCES library_folders (id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await dbPool.execute(`
+    CREATE TABLE IF NOT EXISTS user_pattern_folders (
+      user_id VARCHAR(64) NOT NULL,
+      pattern_id VARCHAR(80) NOT NULL,
+      folder_id VARCHAR(80) NOT NULL,
+      PRIMARY KEY (user_id, pattern_id),
+      INDEX idx_upf_folder (folder_id),
+      CONSTRAINT fk_upf_user
+        FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
+      CONSTRAINT fk_upf_pattern
+        FOREIGN KEY (pattern_id) REFERENCES patterns (id) ON DELETE CASCADE,
+      CONSTRAINT fk_upf_folder
+        FOREIGN KEY (folder_id) REFERENCES library_folders (id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await dbPool.execute(`
+    CREATE TABLE IF NOT EXISTS knitting_projects (
+      id VARCHAR(80) NOT NULL PRIMARY KEY,
+      owner_id VARCHAR(64) NOT NULL,
+      name VARCHAR(255) NOT NULL,
+      pattern_ids_json JSON NOT NULL,
+      active_pattern_id VARCHAR(80) NULL,
+      pinned_pattern_ids_json JSON NOT NULL,
+      pattern_states_json LONGTEXT NOT NULL,
+      created_at BIGINT NOT NULL,
+      updated_at BIGINT NOT NULL,
+      INDEX idx_kp_owner (owner_id),
+      CONSTRAINT fk_kp_owner
+        FOREIGN KEY (owner_id) REFERENCES users (id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await ensureColumnExists(dbPool, 'users', 'last_active_project_id', 'VARCHAR(80) NULL');
   await ensureColumnExists(dbPool, 'users', 'pinned_pattern_ids', 'JSON NULL');
   await ensureColumnExists(dbPool, 'users', 'preferences_json', 'JSON NULL');
   await ensureColumnExists(dbPool, 'patterns', 'thumbnail_data_url', 'MEDIUMTEXT NULL');
@@ -622,6 +680,18 @@ export async function setUserLastActivePattern(userId: string, patternId: string
   }
 }
 
+export async function setUserLastActiveProject(userId: string, projectId: string | null): Promise<void> {
+  try {
+    const db = await getPool();
+    await db.execute(`UPDATE users SET last_active_project_id = ? WHERE id = ?`, [
+      projectId,
+      userId,
+    ]);
+  } catch (err) {
+    wrapDbError(err, 'setUserLastActiveProject');
+  }
+}
+
 export async function setUserPinnedPatterns(userId: string, pinnedPatternIds: string[]): Promise<void> {
   try {
     const db = await getPool();
@@ -963,6 +1033,7 @@ export async function listAccessiblePatternsForUser(userId: string): Promise<Acc
         p.mime_type,
         p.page_count,
         p.thumbnail_data_url,
+        upf.folder_id,
         (p.grid_data_json IS NOT NULL) AS has_grid_data,
         p.is_public,
         p.is_sample,
@@ -981,9 +1052,11 @@ export async function listAccessiblePatternsForUser(userId: string): Promise<Acc
          ON ps_self.pattern_id = p.id AND ps_self.user_id = ?
        LEFT JOIN user_pattern_states ups
          ON ups.pattern_id = p.id AND ups.user_id = ?
+       LEFT JOIN user_pattern_folders upf
+         ON upf.pattern_id = p.id AND upf.user_id = ?
        WHERE (p.owner_id = ? OR ps_self.user_id IS NOT NULL OR p.is_public = 1)
          AND p.source_type IN ('pdf', 'image')`,
-      [userId, userId, userId]
+      [userId, userId, userId, userId]
     );
 
     if (patternRows.length === 0) return [];
@@ -1038,6 +1111,7 @@ export async function listAccessiblePatternsForUser(userId: string): Promise<Acc
             typeof row.thumbnail_data_url === 'string' && row.thumbnail_data_url.length > 0
               ? row.thumbnail_data_url
               : null,
+          folderId: row.folder_id ? String(row.folder_id) : null,
           hasGridData: Boolean(row.has_grid_data),
           isPublic: Boolean(row.is_public),
           sharedWithUserIds: shareIdsByPattern.get(pid) ?? [],
@@ -1482,5 +1556,468 @@ export async function deleteOrLeavePattern(
     }
   } catch (err) {
     wrapDbError(err, 'deleteOrLeavePattern');
+  }
+}
+
+export async function updatePatternFileBinary(
+  patternId: string,
+  sourceType: PatternSourceType,
+  mimeType: string,
+  pageCount: number,
+  fileBuf: Buffer,
+  clearGridData: boolean,
+  thumbnailDataUrl: string | null | undefined,
+  updatedAt: number
+): Promise<void> {
+  try {
+    const db = await getPool();
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      if (thumbnailDataUrl !== undefined) {
+        await conn.execute(
+          `UPDATE patterns
+           SET source_type = ?, mime_type = ?, page_count = ?, grid_data_json = ${
+             clearGridData ? 'NULL' : 'grid_data_json'
+           }, thumbnail_data_url = ?, updated_at = ?
+           WHERE id = ?`,
+          [sourceType, mimeType, pageCount, thumbnailDataUrl, updatedAt, patternId]
+        );
+      } else {
+        await conn.execute(
+          `UPDATE patterns
+           SET source_type = ?, mime_type = ?, page_count = ?, grid_data_json = ${
+             clearGridData ? 'NULL' : 'grid_data_json'
+           }, updated_at = ?
+           WHERE id = ?`,
+          [sourceType, mimeType, pageCount, updatedAt, patternId]
+        );
+      }
+      await conn.execute(
+        `INSERT INTO pattern_files (pattern_id, file_data)
+         VALUES (?, ?)
+         ON DUPLICATE KEY UPDATE file_data = VALUES(file_data)`,
+        [patternId, fileBuf]
+      );
+      await conn.commit();
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+  } catch (err) {
+    wrapDbError(err, 'updatePatternFileBinary');
+  }
+}
+
+export async function listLibraryFolders(userId: string): Promise<LibraryFolder[]> {
+  try {
+    const db = await getPool();
+    const [rows] = await db.execute<RowDataPacket[]>(
+      `SELECT id, name, parent_id, created_at, updated_at
+       FROM library_folders
+       WHERE user_id = ?
+       ORDER BY name ASC`,
+      [userId]
+    );
+    return rows.map((row) => ({
+      id: String(row.id),
+      name: String(row.name),
+      parentId: row.parent_id ? String(row.parent_id) : null,
+      createdAt: Number(row.created_at),
+      updatedAt: Number(row.updated_at),
+    }));
+  } catch (err) {
+    wrapDbError(err, 'listLibraryFolders');
+  }
+}
+
+export async function createLibraryFolder(
+  userId: string,
+  folder: LibraryFolder
+): Promise<'ok' | 'invalid_parent'> {
+  try {
+    const db = await getPool();
+    if (folder.parentId) {
+      const [parentRows] = await db.execute<RowDataPacket[]>(
+        `SELECT id FROM library_folders WHERE id = ? AND user_id = ? LIMIT 1`,
+        [folder.parentId, userId]
+      );
+      if (parentRows.length === 0) return 'invalid_parent';
+    }
+    await db.execute(
+      `INSERT INTO library_folders (id, user_id, name, parent_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [folder.id, userId, folder.name, folder.parentId, folder.createdAt, folder.updatedAt]
+    );
+    return 'ok';
+  } catch (err) {
+    wrapDbError(err, 'createLibraryFolder');
+  }
+}
+
+export async function updateLibraryFolder(
+  folderId: string,
+  userId: string,
+  patch: { name?: string; parentId?: string | null },
+  updatedAt: number
+): Promise<'ok' | 'not_found' | 'invalid_parent' | 'cycle'> {
+  try {
+    const db = await getPool();
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [rows] = await conn.execute<RowDataPacket[]>(
+        `SELECT id, name, parent_id FROM library_folders WHERE user_id = ? FOR UPDATE`,
+        [userId]
+      );
+      const map = new Map<string, { name: string; parentId: string | null }>();
+      for (const r of rows) {
+        map.set(String(r.id), {
+          name: String(r.name),
+          parentId: r.parent_id ? String(r.parent_id) : null,
+        });
+      }
+      const target = map.get(folderId);
+      if (!target) {
+        await conn.rollback();
+        return 'not_found';
+      }
+
+      const nextName = patch.name !== undefined ? patch.name : target.name;
+      const nextParentId = patch.parentId !== undefined ? patch.parentId : target.parentId;
+
+      if (nextParentId !== null) {
+        if (nextParentId === folderId) {
+          await conn.rollback();
+          return 'cycle';
+        }
+        if (!map.has(nextParentId)) {
+          await conn.rollback();
+          return 'invalid_parent';
+        }
+        let cursor: string | null = nextParentId;
+        const visited = new Set<string>([folderId]);
+        while (cursor) {
+          if (visited.has(cursor)) {
+            await conn.rollback();
+            return 'cycle';
+          }
+          visited.add(cursor);
+          cursor = map.get(cursor)?.parentId ?? null;
+        }
+      }
+
+      await conn.execute(
+        `UPDATE library_folders SET name = ?, parent_id = ?, updated_at = ? WHERE id = ? AND user_id = ?`,
+        [nextName, nextParentId, updatedAt, folderId, userId]
+      );
+      await conn.commit();
+      return 'ok';
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+  } catch (err) {
+    wrapDbError(err, 'updateLibraryFolder');
+  }
+}
+
+export async function deleteLibraryFolder(folderId: string, userId: string): Promise<boolean> {
+  try {
+    const db = await getPool();
+    const [res] = await db.execute<ResultSetHeader>(
+      `DELETE FROM library_folders WHERE id = ? AND user_id = ?`,
+      [folderId, userId]
+    );
+    return res.affectedRows > 0;
+  } catch (err) {
+    wrapDbError(err, 'deleteLibraryFolder');
+  }
+}
+
+export async function setUserPatternFolder(
+  userId: string,
+  patternId: string,
+  folderId: string | null
+): Promise<'ok' | 'invalid_folder'> {
+  try {
+    const db = await getPool();
+    if (folderId === null) {
+      await db.execute(
+        `DELETE FROM user_pattern_folders WHERE user_id = ? AND pattern_id = ?`,
+        [userId, patternId]
+      );
+      return 'ok';
+    }
+    const [folderRows] = await db.execute<RowDataPacket[]>(
+      `SELECT id FROM library_folders WHERE id = ? AND user_id = ? LIMIT 1`,
+      [folderId, userId]
+    );
+    if (folderRows.length === 0) return 'invalid_folder';
+
+    await db.execute(
+      `INSERT INTO user_pattern_folders (user_id, pattern_id, folder_id)
+       VALUES (?, ?, ?)
+       ON DUPLICATE KEY UPDATE folder_id = VALUES(folder_id)`,
+      [userId, patternId, folderId]
+    );
+    return 'ok';
+  } catch (err) {
+    wrapDbError(err, 'setUserPatternFolder');
+  }
+}
+
+function mapKnittingProjectRow(row: RowDataPacket): KnittingProject {
+  const patternIds = parseJsonCol<string[]>(row.pattern_ids_json, []).filter(
+    (id): id is string => typeof id === 'string' && id.length > 0
+  );
+  const pinnedPatternIds = parseJsonCol<string[]>(row.pinned_pattern_ids_json, []).filter(
+    (id): id is string => typeof id === 'string' && id.length > 0
+  );
+  const rawStates = parseJsonCol<Record<string, ProjectPatternStateSnapshot>>(
+    row.pattern_states_json,
+    {}
+  );
+  const patternStates =
+    rawStates && typeof rawStates === 'object' && !Array.isArray(rawStates) ? rawStates : {};
+
+  return {
+    id: String(row.id),
+    name: String(row.name),
+    patternIds,
+    activePatternId: row.active_pattern_id ? String(row.active_pattern_id) : null,
+    pinnedPatternIds,
+    patternStates,
+    createdAt: Number(row.created_at),
+    updatedAt: Number(row.updated_at),
+  };
+}
+
+export async function listKnittingProjects(ownerId: string): Promise<KnittingProject[]> {
+  try {
+    const db = await getPool();
+    const [rows] = await db.execute<RowDataPacket[]>(
+      `SELECT id, name, pattern_ids_json, active_pattern_id, pinned_pattern_ids_json, pattern_states_json, created_at, updated_at
+       FROM knitting_projects
+       WHERE owner_id = ?
+       ORDER BY updated_at DESC`,
+      [ownerId]
+    );
+    return rows.map(mapKnittingProjectRow);
+  } catch (err) {
+    wrapDbError(err, 'listKnittingProjects');
+  }
+}
+
+export async function getKnittingProjectById(
+  projectId: string,
+  ownerId: string
+): Promise<KnittingProject | null> {
+  try {
+    const db = await getPool();
+    const [rows] = await db.execute<RowDataPacket[]>(
+      `SELECT id, name, pattern_ids_json, active_pattern_id, pinned_pattern_ids_json, pattern_states_json, created_at, updated_at
+       FROM knitting_projects
+       WHERE id = ? AND owner_id = ?
+       LIMIT 1`,
+      [projectId, ownerId]
+    );
+    return rows.length > 0 ? mapKnittingProjectRow(rows[0]) : null;
+  } catch (err) {
+    wrapDbError(err, 'getKnittingProjectById');
+  }
+}
+
+export async function createKnittingProject(
+  ownerId: string,
+  project: KnittingProject
+): Promise<void> {
+  try {
+    const db = await getPool();
+    await db.execute(
+      `INSERT INTO knitting_projects (
+        id, owner_id, name, pattern_ids_json, active_pattern_id, pinned_pattern_ids_json, pattern_states_json, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        project.id,
+        ownerId,
+        project.name,
+        JSON.stringify(project.patternIds),
+        project.activePatternId,
+        JSON.stringify(project.pinnedPatternIds),
+        JSON.stringify(project.patternStates),
+        project.createdAt,
+        project.updatedAt,
+      ]
+    );
+  } catch (err) {
+    wrapDbError(err, 'createKnittingProject');
+  }
+}
+
+export async function updateKnittingProjectMeta(
+  projectId: string,
+  ownerId: string,
+  patch: {
+    name?: string;
+    patternIds?: string[];
+    activePatternId?: string | null;
+    pinnedPatternIds?: string[];
+    patternStates?: Record<string, ProjectPatternStateSnapshot>;
+  },
+  updatedAt: number
+): Promise<KnittingProject | null> {
+  try {
+    const db = await getPool();
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [rows] = await conn.execute<RowDataPacket[]>(
+        `SELECT id, name, pattern_ids_json, active_pattern_id, pinned_pattern_ids_json, pattern_states_json, created_at, updated_at
+         FROM knitting_projects
+         WHERE id = ? AND owner_id = ?
+         FOR UPDATE`,
+        [projectId, ownerId]
+      );
+      if (rows.length === 0) {
+        await conn.rollback();
+        return null;
+      }
+      const existing = mapKnittingProjectRow(rows[0]);
+      const next: KnittingProject = {
+        ...existing,
+        name: patch.name !== undefined ? patch.name : existing.name,
+        patternIds: patch.patternIds !== undefined ? patch.patternIds : existing.patternIds,
+        activePatternId:
+          patch.activePatternId !== undefined ? patch.activePatternId : existing.activePatternId,
+        pinnedPatternIds:
+          patch.pinnedPatternIds !== undefined ? patch.pinnedPatternIds : existing.pinnedPatternIds,
+        patternStates:
+          patch.patternStates !== undefined ? patch.patternStates : existing.patternStates,
+        updatedAt,
+      };
+      await conn.execute(
+        `UPDATE knitting_projects
+         SET name = ?, pattern_ids_json = ?, active_pattern_id = ?, pinned_pattern_ids_json = ?, pattern_states_json = ?, updated_at = ?
+         WHERE id = ? AND owner_id = ?`,
+        [
+          next.name,
+          JSON.stringify(next.patternIds),
+          next.activePatternId,
+          JSON.stringify(next.pinnedPatternIds),
+          JSON.stringify(next.patternStates),
+          next.updatedAt,
+          projectId,
+          ownerId,
+        ]
+      );
+      await conn.commit();
+      return next;
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+  } catch (err) {
+    wrapDbError(err, 'updateKnittingProjectMeta');
+  }
+}
+
+export async function saveProjectPatternState(
+  projectId: string,
+  ownerId: string,
+  patternId: string,
+  snapshot: ProjectPatternStateSnapshot,
+  updatedAt: number
+): Promise<boolean> {
+  try {
+    const db = await getPool();
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [rows] = await conn.execute<RowDataPacket[]>(
+        `SELECT id, pattern_ids_json, pattern_states_json
+         FROM knitting_projects
+         WHERE id = ? AND owner_id = ?
+         FOR UPDATE`,
+        [projectId, ownerId]
+      );
+      if (rows.length === 0) {
+        await conn.rollback();
+        return false;
+      }
+      const patternIds = parseJsonCol<string[]>(rows[0].pattern_ids_json, []).filter(
+        (id): id is string => typeof id === 'string' && id.length > 0
+      );
+      if (!patternIds.includes(patternId)) {
+        patternIds.push(patternId);
+      }
+      const states = parseJsonCol<Record<string, ProjectPatternStateSnapshot>>(
+        rows[0].pattern_states_json,
+        {}
+      );
+      states[patternId] = snapshot;
+
+      await conn.execute(
+        `UPDATE knitting_projects
+         SET pattern_ids_json = ?, active_pattern_id = ?, pattern_states_json = ?, updated_at = ?
+         WHERE id = ? AND owner_id = ?`,
+        [
+          JSON.stringify(patternIds),
+          patternId,
+          JSON.stringify(states),
+          updatedAt,
+          projectId,
+          ownerId,
+        ]
+      );
+      await conn.execute(
+        `UPDATE users SET last_active_project_id = ?, last_active_pattern_id = ? WHERE id = ?`,
+        [projectId, patternId, ownerId]
+      );
+      await conn.commit();
+      return true;
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+  } catch (err) {
+    wrapDbError(err, 'saveProjectPatternState');
+  }
+}
+
+export async function deleteKnittingProject(projectId: string, ownerId: string): Promise<boolean> {
+  try {
+    const db = await getPool();
+    const conn = await db.getConnection();
+    try {
+      await conn.beginTransaction();
+      const [res] = await conn.execute<ResultSetHeader>(
+        `DELETE FROM knitting_projects WHERE id = ? AND owner_id = ?`,
+        [projectId, ownerId]
+      );
+      if (res.affectedRows > 0) {
+        await conn.execute(
+          `UPDATE users SET last_active_project_id = NULL WHERE id = ? AND last_active_project_id = ?`,
+          [ownerId, projectId]
+        );
+      }
+      await conn.commit();
+      return res.affectedRows > 0;
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+  } catch (err) {
+    wrapDbError(err, 'deleteKnittingProject');
   }
 }

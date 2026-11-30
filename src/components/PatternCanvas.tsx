@@ -4,8 +4,10 @@ import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
   Bookmark,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ClipboardPaste,
   Crop,
   Crosshair,
   Eraser,
@@ -18,6 +20,7 @@ import {
   Maximize2,
   MessageSquareText,
   Minimize2,
+  MoreHorizontal,
   MoveHorizontal,
   MoveVertical,
   PenTool,
@@ -25,6 +28,8 @@ import {
   Pin,
   PinOff,
   Scissors,
+  SlidersHorizontal,
+  Trash2,
   Undo2,
   Unlock,
   ZoomIn,
@@ -32,12 +37,14 @@ import {
   X,
 } from 'lucide-react';
 import {
+  CopiedPatternClip,
   CursorColor,
   CursorState,
   DrawingStroke,
   PatternNote,
   PatternSourceType,
 } from '../types/pattern';
+import { ClipPlacementRect } from '../utils/patternComposite';
 import { cropCanvasToCanvas, cropImageBufferToBlobUrl, isCropActive } from '../utils/thumbnail';
 import { ConfirmModal } from './ConfirmModal';
 
@@ -63,11 +70,15 @@ interface PatternCanvasProps {
   isCurrentPagePinned?: boolean;
   patternName?: string;
   focusMode?: boolean;
+  copiedClip?: CopiedPatternClip | null;
+  canOverwriteTargetFile?: boolean;
   onToggleFocusMode?: () => void;
   onToggleNoteMarkers?: () => void;
   onTogglePinCurrentPage?: () => void;
   onEditGrid?: () => void;
   onOpenCropModal?: (mode: 'display' | 'thumbnail' | 'capture') => void;
+  onApplyPastedClip?: (placement: ClipPlacementRect, saveAsCopy: boolean) => Promise<void>;
+  onClearCopiedClip?: () => void;
   onCalibratingBoxChange: (active: boolean) => void;
   onPageCountDetected: (count: number) => void;
   onPageChange: (page: number) => void;
@@ -141,6 +152,133 @@ const DRAW_WIDTHS = [
   { value: 1.0, label: 'Bold' },
 ];
 
+const ERASER_RADII = [
+  { value: 1.4, label: 'Fine' },
+  { value: 2.6, label: 'Med' },
+  { value: 4.5, label: 'Wide' },
+];
+
+type ClipDragMode = 'move' | 'nw' | 'ne' | 'sw' | 'se';
+
+function distancePointToSegmentVisual(
+  px: number,
+  py: number,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  aspectRatio: number
+): number {
+  const vx = bx - ax;
+  const vy = (by - ay) * aspectRatio;
+  const wx = px - ax;
+  const wy = (py - ay) * aspectRatio;
+  const lenSq = vx * vx + vy * vy;
+  if (lenSq <= 1e-8) {
+    return Math.hypot(wx, wy);
+  }
+  const t = Math.max(0, Math.min(1, (wx * vx + wy * vy) / lenSq));
+  const projX = ax + t * vx;
+  const projY = ay + t * (by - ay);
+  return Math.hypot(px - projX, (py - projY) * aspectRatio);
+}
+
+function eraseFromStrokes(
+  strokes: DrawingStroke[],
+  segStart: { x: number; y: number },
+  segEnd: { x: number; y: number },
+  radiusPct: number,
+  aspectRatio: number
+): { nextStrokes: DrawingStroke[]; changed: boolean } {
+  let changed = false;
+  const result: DrawingStroke[] = [];
+
+  for (const stroke of strokes) {
+    if (stroke.points.length === 0) continue;
+    if (stroke.points.length === 1) {
+      const pt = stroke.points[0];
+      const dist = distancePointToSegmentVisual(
+        pt.x,
+        pt.y,
+        segStart.x,
+        segStart.y,
+        segEnd.x,
+        segEnd.y,
+        aspectRatio
+      );
+      if (dist <= radiusPct) {
+        changed = true;
+        continue;
+      }
+      result.push(stroke);
+      continue;
+    }
+
+    const densePts: Array<{ x: number; y: number }> = [];
+    for (let i = 0; i < stroke.points.length; i++) {
+      const curr = stroke.points[i];
+      if (i > 0) {
+        const prev = stroke.points[i - 1];
+        const segLen = Math.hypot(curr.x - prev.x, (curr.y - prev.y) * aspectRatio);
+        const stepCount = Math.min(80, Math.floor(segLen / 0.45));
+        for (let s = 1; s < stepCount; s++) {
+          const t = s / stepCount;
+          densePts.push({
+            x: Number((prev.x + (curr.x - prev.x) * t).toFixed(2)),
+            y: Number((prev.y + (curr.y - prev.y) * t).toFixed(2)),
+          });
+        }
+      }
+      densePts.push(curr);
+    }
+
+    const segments: Array<Array<{ x: number; y: number }>> = [];
+    let currentRun: Array<{ x: number; y: number }> = [];
+    let strokeHit = false;
+
+    for (const pt of densePts) {
+      const dist = distancePointToSegmentVisual(
+        pt.x,
+        pt.y,
+        segStart.x,
+        segStart.y,
+        segEnd.x,
+        segEnd.y,
+        aspectRatio
+      );
+      if (dist <= radiusPct) {
+        strokeHit = true;
+        if (currentRun.length > 0) {
+          segments.push(currentRun);
+          currentRun = [];
+        }
+      } else {
+        currentRun.push(pt);
+      }
+    }
+    if (currentRun.length > 0) {
+      segments.push(currentRun);
+    }
+
+    if (!strokeHit) {
+      result.push(stroke);
+    } else {
+      changed = true;
+      segments.forEach((pts, idx) => {
+        if (pts.length >= 1) {
+          result.push({
+            ...stroke,
+            id: idx === 0 ? stroke.id : createStrokeId(),
+            points: pts,
+          });
+        }
+      });
+    }
+  }
+
+  return { nextStrokes: result, changed };
+}
+
 function createStrokeId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
@@ -168,11 +306,15 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
   isCurrentPagePinned = false,
   patternName,
   focusMode = false,
+  copiedClip = null,
+  canOverwriteTargetFile = false,
   onToggleFocusMode,
   onToggleNoteMarkers,
   onTogglePinCurrentPage,
   onEditGrid,
   onOpenCropModal,
+  onApplyPastedClip,
+  onClearCopiedClip,
   onCalibratingBoxChange,
   onPageCountDetected,
   onPageChange,
@@ -184,6 +326,7 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const pdfDocRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null);
   const renderTaskRef = useRef<pdfjsLib.RenderTask | null>(null);
+  const toolbarMenusRef = useRef<HTMLDivElement>(null);
 
   const [zoom, setZoom] = useState(() => cursor.zoom ?? 1);
   const [tapToPlace, setTapToPlace] = useState(false);
@@ -195,13 +338,46 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
   const [isLoadingDoc, setIsLoadingDoc] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [draggingAxis, setDraggingAxis] = useState<'x' | 'y' | 'xy' | 'pin' | null>(null);
+  const [openCompactMenu, setOpenCompactMenu] = useState<'cursor' | 'tools' | null>(null);
 
-  // Freehand Scribble Drawing State
+  // Freehand Scribble Drawing & Eraser State
   const [isDrawingMode, setIsDrawingMode] = useState(false);
+  const [drawTool, setDrawTool] = useState<'pen' | 'eraser'>('pen');
   const [drawColor, setDrawColor] = useState<string>(DRAW_COLORS[0].hex);
   const [drawWidth, setDrawWidth] = useState<number>(DRAW_WIDTHS[1].value);
+  const [eraserSize, setEraserSize] = useState<number>(ERASER_RADII[1].value);
   const [activeStroke, setActiveStroke] = useState<DrawingStroke | null>(null);
+  const [erasingPreviewDrawings, setErasingPreviewDrawings] = useState<DrawingStroke[] | null>(null);
+  const [eraserPointerPt, setEraserPointerPt] = useState<{ x: number; y: number } | null>(null);
   const [isClearDrawingsConfirmOpen, setIsClearDrawingsConfirmOpen] = useState(false);
+  const [, setDrawHistoryTick] = useState(0);
+
+  const drawHistoryRef = useRef<Record<string, DrawingStroke[][]>>({});
+  const isErasingRef = useRef(false);
+  const eraseLastPtRef = useRef<{ x: number; y: number } | null>(null);
+  const erasePreSnapshotRef = useRef<DrawingStroke[] | null>(null);
+  const eraseWorkingStrokesRef = useRef<DrawingStroke[] | null>(null);
+  const eraseChangedRef = useRef(false);
+
+  // Interactive Paste-Clip Placement State
+  const [isPastingClip, setIsPastingClip] = useState(false);
+  const [clipRect, setClipRect] = useState<ClipPlacementRect>({
+    xPercent: 30,
+    yPercent: 30,
+    widthPercent: 36,
+    heightPercent: 24,
+  });
+  const [lockClipAspect, setLockClipAspect] = useState(true);
+  const [isApplyingPaste, setIsApplyingPaste] = useState(false);
+  const [pasteError, setPasteError] = useState<string | null>(null);
+  const clipDragRef = useRef<{
+    mode: ClipDragMode;
+    startClientX: number;
+    startClientY: number;
+    startRect: ClipPlacementRect;
+    stageWidth: number;
+    stageHeight: number;
+  } | null>(null);
 
   // Box Calibration State
   const [boxDraft, setBoxDraft] = useState<BoxDraft | null>(null);
@@ -241,20 +417,58 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
     } else {
       setIsDrawingMode(false);
       setActiveStroke(null);
+      setIsPastingClip(false);
     }
   }, [isCalibratingBox, projectId]);
 
   useEffect(() => {
     setIsDrawingMode(false);
     setActiveStroke(null);
+    setErasingPreviewDrawings(null);
+    setEraserPointerPt(null);
+    setOpenCompactMenu(null);
   }, [projectId]);
+
+  useEffect(() => {
+    if (!copiedClip) {
+      setIsPastingClip(false);
+      setPasteError(null);
+    }
+  }, [copiedClip]);
 
   useEffect(() => {
     if (focusMode) {
       setIsDrawingMode(false);
       setActiveStroke(null);
+      setErasingPreviewDrawings(null);
+      setIsPastingClip(false);
+      setOpenCompactMenu(null);
     }
   }, [focusMode]);
+
+  // Close compact dropdown menus on outside click / Escape
+  useEffect(() => {
+    if (!openCompactMenu) return;
+    const onPointerDown = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node | null;
+      if (toolbarMenusRef.current && target && !toolbarMenusRef.current.contains(target)) {
+        setOpenCompactMenu(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpenCompactMenu(null);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('touchstart', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('touchstart', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [openCompactMenu]);
 
   // Measure available width so PDF/image fits cleanly on narrow desktop and wide desktop
   useEffect(() => {
@@ -589,18 +803,62 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
     onCalibratingBoxChange(false);
   };
 
-  // Freehand Scribble Drawing Handlers
+  // Freehand Scribble Drawing & Eraser Handlers
   const pageDrawings = useMemo(
     () => (cursor.drawings || []).filter((s) => s.pageNumber === currentPage),
     [cursor.drawings, currentPage]
   );
 
+  const displayedPageDrawings = erasingPreviewDrawings ?? pageDrawings;
+  const drawHistoryKey = `${projectId}:${currentPage}`;
+  const hasUndoHistory = (drawHistoryRef.current[drawHistoryKey]?.length ?? 0) > 0;
+
+  const pushDrawUndoSnapshot = useCallback(
+    (snapshot: DrawingStroke[]) => {
+      const stack = drawHistoryRef.current[drawHistoryKey] ?? [];
+      drawHistoryRef.current[drawHistoryKey] = [...stack.slice(-19), snapshot];
+      setDrawHistoryTick((t) => t + 1);
+    },
+    [drawHistoryKey]
+  );
+
+  const getStageAspect = useCallback(() => {
+    const stage = stageRef.current;
+    if (!stage) return 1;
+    const rect = stage.getBoundingClientRect();
+    return rect.height / Math.max(1, rect.width);
+  }, []);
+
   const handleDrawPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!isDrawingMode || isCalibratingBox) return;
+    if (!isDrawingMode || isCalibratingBox || isPastingClip) return;
     e.preventDefault();
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
     const pt = getStagePercentCoords(e.clientX, e.clientY);
+
+    if (drawTool === 'eraser') {
+      isErasingRef.current = true;
+      eraseLastPtRef.current = pt;
+      erasePreSnapshotRef.current = pageDrawings;
+      eraseChangedRef.current = false;
+      setEraserPointerPt(pt);
+
+      const aspectRatio = getStageAspect();
+      const { nextStrokes, changed } = eraseFromStrokes(
+        pageDrawings,
+        pt,
+        pt,
+        eraserSize,
+        aspectRatio
+      );
+      if (changed) {
+        eraseChangedRef.current = true;
+      }
+      eraseWorkingStrokesRef.current = nextStrokes;
+      setErasingPreviewDrawings(nextStrokes);
+      return;
+    }
+
     setActiveStroke({
       id: createStrokeId(),
       pageNumber: currentPage,
@@ -611,9 +869,34 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
   };
 
   const handleDrawPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!isDrawingMode || !activeStroke) return;
-    e.stopPropagation();
+    if (!isDrawingMode) return;
     const pt = getStagePercentCoords(e.clientX, e.clientY);
+
+    if (drawTool === 'eraser') {
+      setEraserPointerPt(pt);
+      if (!isErasingRef.current) return;
+      e.stopPropagation();
+      const prevPt = eraseLastPtRef.current ?? pt;
+      eraseLastPtRef.current = pt;
+      const working = eraseWorkingStrokesRef.current ?? pageDrawings;
+      const aspectRatio = getStageAspect();
+      const { nextStrokes, changed } = eraseFromStrokes(
+        working,
+        prevPt,
+        pt,
+        eraserSize,
+        aspectRatio
+      );
+      if (changed) {
+        eraseChangedRef.current = true;
+        eraseWorkingStrokesRef.current = nextStrokes;
+        setErasingPreviewDrawings(nextStrokes);
+      }
+      return;
+    }
+
+    if (!activeStroke) return;
+    e.stopPropagation();
     const rounded = { x: Number(pt.x.toFixed(2)), y: Number(pt.y.toFixed(2)) };
     setActiveStroke((prev) => {
       if (!prev) return null;
@@ -630,6 +913,33 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
   };
 
   const handleDrawPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (isErasingRef.current) {
+      e.stopPropagation();
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+      const changed = eraseChangedRef.current;
+      const preSnapshot = erasePreSnapshotRef.current;
+      const finalStrokes = eraseWorkingStrokesRef.current;
+      isErasingRef.current = false;
+      eraseLastPtRef.current = null;
+      erasePreSnapshotRef.current = null;
+      eraseWorkingStrokesRef.current = null;
+      eraseChangedRef.current = false;
+      setErasingPreviewDrawings(null);
+
+      if (changed && finalStrokes) {
+        if (preSnapshot) {
+          pushDrawUndoSnapshot(preSnapshot);
+        }
+        const otherPages = (cursor.drawings || []).filter((s) => s.pageNumber !== currentPage);
+        onCursorChange({ drawings: [...otherPages, ...finalStrokes].slice(-250) });
+      }
+      return;
+    }
+
     if (!activeStroke) return;
     e.stopPropagation();
     try {
@@ -640,12 +950,25 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
     const finished = activeStroke;
     setActiveStroke(null);
     if (finished.points.length > 0) {
+      pushDrawUndoSnapshot(pageDrawings);
       const existing = cursor.drawings || [];
       onCursorChange({ drawings: [...existing, finished].slice(-250) });
     }
   };
 
-  const handleUndoLastStroke = () => {
+  const handleUndoLastDrawAction = () => {
+    const stack = drawHistoryRef.current[drawHistoryKey];
+    if (stack && stack.length > 0) {
+      const previousPageStrokes = stack[stack.length - 1];
+      drawHistoryRef.current[drawHistoryKey] = stack.slice(0, -1);
+      setDrawHistoryTick((t) => t + 1);
+      const otherPages = (cursor.drawings || []).filter((s) => s.pageNumber !== currentPage);
+      onCursorChange({
+        drawings: [...otherPages, ...previousPageStrokes].slice(-250),
+      });
+      return;
+    }
+
     const existing = cursor.drawings || [];
     const lastIdx = [...existing]
       .reverse()
@@ -658,11 +981,157 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
   };
 
   const handleClearPageDrawings = () => {
+    if (pageDrawings.length > 0) {
+      pushDrawUndoSnapshot(pageDrawings);
+    }
     const existing = cursor.drawings || [];
     onCursorChange({
       drawings: existing.filter((s) => s.pageNumber !== currentPage),
     });
     setIsClearDrawingsConfirmOpen(false);
+  };
+
+  // Interactive Paste-Clip Placement Handlers
+  const handleStartPasteClip = useCallback(() => {
+    if (!copiedClip) return;
+    setIsDrawingMode(false);
+    setActiveStroke(null);
+    onCalibratingBoxChange(false);
+    setOpenCompactMenu(null);
+    setPasteError(null);
+
+    const stage = stageRef.current;
+    const stageRect = stage?.getBoundingClientRect();
+    const stageW = stageRect && stageRect.width > 0 ? stageRect.width : Math.min(1100, containerWidth) * zoom;
+    const stageH =
+      stageRect && stageRect.height > 0
+        ? stageRect.height
+        : stageW / Math.max(0.2, sourceType === 'pdf' ? pdfAspectRatio : 1);
+    const stageAR = stageW / Math.max(1, stageH);
+    const clipAR = copiedClip.width / Math.max(1, copiedClip.height);
+
+    let widthPercent = 36;
+    let heightPercent = (widthPercent * stageAR) / Math.max(0.1, clipAR);
+    if (heightPercent > 55) {
+      heightPercent = 55;
+      widthPercent = (heightPercent * clipAR) / Math.max(0.1, stageAR);
+    }
+    widthPercent = Math.max(8, Math.min(80, Number(widthPercent.toFixed(2))));
+    heightPercent = Math.max(8, Math.min(80, Number(heightPercent.toFixed(2))));
+
+    setClipRect({
+      xPercent: Number(((100 - widthPercent) / 2).toFixed(2)),
+      yPercent: Number(((100 - heightPercent) / 2).toFixed(2)),
+      widthPercent,
+      heightPercent,
+    });
+    setIsPastingClip(true);
+  }, [copiedClip, containerWidth, onCalibratingBoxChange, pdfAspectRatio, sourceType, zoom]);
+
+  const handleStartClipDrag =
+    (mode: ClipDragMode) => (e: React.PointerEvent<HTMLElement>) => {
+      if (!isPastingClip || isApplyingPaste) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const stage = stageRef.current;
+      if (!stage) return;
+      const rect = stage.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+
+      e.currentTarget.setPointerCapture(e.pointerId);
+      clipDragRef.current = {
+        mode,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        startRect: { ...clipRect },
+        stageWidth: rect.width,
+        stageHeight: rect.height,
+      };
+    };
+
+  const handleClipDragMove = (e: React.PointerEvent<HTMLElement>) => {
+    const drag = clipDragRef.current;
+    if (!drag || !copiedClip) return;
+    e.stopPropagation();
+    const dxPct = ((e.clientX - drag.startClientX) / drag.stageWidth) * 100;
+    const dyPct = ((e.clientY - drag.startClientY) / drag.stageHeight) * 100;
+    const { mode, startRect } = drag;
+
+    if (mode === 'move') {
+      const nextX = Math.max(-100, Math.min(200 - startRect.widthPercent, startRect.xPercent + dxPct));
+      const nextY = Math.max(-100, Math.min(200 - startRect.heightPercent, startRect.yPercent + dyPct));
+      setClipRect({
+        ...startRect,
+        xPercent: Number(nextX.toFixed(2)),
+        yPercent: Number(nextY.toFixed(2)),
+      });
+      return;
+    }
+
+    const minSize = 4;
+    let left = startRect.xPercent;
+    let top = startRect.yPercent;
+    let width = startRect.widthPercent;
+    let height = startRect.heightPercent;
+
+    if (mode.includes('e')) {
+      width = Math.max(minSize, Math.min(220, startRect.widthPercent + dxPct));
+    }
+    if (mode.includes('s')) {
+      height = Math.max(minSize, Math.min(220, startRect.heightPercent + dyPct));
+    }
+    if (mode.includes('w')) {
+      const nextLeft = Math.min(startRect.xPercent + startRect.widthPercent - minSize, startRect.xPercent + dxPct);
+      width = startRect.xPercent + startRect.widthPercent - Math.max(-100, nextLeft);
+      left = startRect.xPercent + startRect.widthPercent - width;
+    }
+    if (mode.includes('n')) {
+      const nextTop = Math.min(startRect.yPercent + startRect.heightPercent - minSize, startRect.yPercent + dyPct);
+      height = startRect.yPercent + startRect.heightPercent - Math.max(-100, nextTop);
+      top = startRect.yPercent + startRect.heightPercent - height;
+    }
+
+    if (lockClipAspect) {
+      const stageAR = drag.stageWidth / Math.max(1, drag.stageHeight);
+      const clipAR = copiedClip.width / Math.max(1, copiedClip.height);
+      const lockedHeight = (width * stageAR) / Math.max(0.1, clipAR);
+      if (mode.includes('n')) {
+        top = startRect.yPercent + startRect.heightPercent - lockedHeight;
+      }
+      height = lockedHeight;
+    }
+
+    setClipRect({
+      xPercent: Number(left.toFixed(2)),
+      yPercent: Number(top.toFixed(2)),
+      widthPercent: Number(Math.max(minSize, width).toFixed(2)),
+      heightPercent: Number(Math.max(minSize, height).toFixed(2)),
+    });
+  };
+
+  const handleClipDragEnd = (e: React.PointerEvent<HTMLElement>) => {
+    if (!clipDragRef.current) return;
+    e.stopPropagation();
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    clipDragRef.current = null;
+  };
+
+  const handleConfirmApplyPaste = async (saveAsCopy: boolean) => {
+    if (!onApplyPastedClip || isApplyingPaste) return;
+    setPasteError(null);
+    setIsApplyingPaste(true);
+    try {
+      await onApplyPastedClip(clipRect, saveAsCopy);
+      setIsPastingClip(false);
+    } catch (err) {
+      setPasteError(err instanceof Error ? err.message : 'Unable to apply pasted clip.');
+    } finally {
+      setIsApplyingPaste(false);
+    }
   };
 
   const handleTogglePin = () => {
@@ -685,10 +1154,21 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
     .sort((a, b) => a.yPercent - b.yPercent);
 
   const displayWidth = Math.min(1100, containerWidth) * zoom;
+  const isCompactToolbar = containerWidth < 760;
 
   const bandWidthPercent = Math.max(0.4, cursor.bandWidthPercent ?? 2.4);
   const showCenterLine = cursor.showCenterLine !== false;
   const lineOpacityFraction = Math.max(0, Math.min(100, cursor.lineOpacity ?? 90)) / 100;
+
+  const pasteExpandMinX = Math.min(0, clipRect.xPercent);
+  const pasteExpandMinY = Math.min(0, clipRect.yPercent);
+  const pasteExpandMaxX = Math.max(100, clipRect.xPercent + clipRect.widthPercent);
+  const pasteExpandMaxY = Math.max(100, clipRect.yPercent + clipRect.heightPercent);
+  const pasteWillExpand =
+    pasteExpandMinX < -0.05 ||
+    pasteExpandMinY < -0.05 ||
+    pasteExpandMaxX > 100.05 ||
+    pasteExpandMaxY > 100.05;
 
   return (
     <div className="flex flex-col h-full min-h-0 bg-slate-100/80 dark:bg-slate-950">
@@ -780,230 +1260,516 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
           )}
         </div>
 
-        {/* Right: Cursor Visibility, Pin, Draw, Grid Calibration, Tap-to-Place, Lock & Focus Mode */}
-        <div className="flex items-center gap-1.5 flex-wrap">
-          {!focusMode && (
-            <>
-          <button
-            type="button"
-            onClick={() => onCursorChange({ showHorizontal: !cursor.showHorizontal })}
-            aria-pressed={cursor.showHorizontal}
-            className={`inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-              cursor.showHorizontal
-                ? 'border-[#0F5C6E]/30 bg-[#0F5C6E]/10 text-[#0F5C6E] dark:border-sky-400/30 dark:bg-sky-400/15 dark:text-sky-300'
-                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-            }`}
-            title="Toggle horizontal row cursor"
-          >
-            <MoveHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Row Line</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onCursorChange({ showVertical: !cursor.showVertical })}
-            aria-pressed={cursor.showVertical}
-            className={`inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-              cursor.showVertical
-                ? 'border-[#0F5C6E]/30 bg-[#0F5C6E]/10 text-[#0F5C6E] dark:border-sky-400/30 dark:bg-sky-400/15 dark:text-sky-300'
-                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-            }`}
-            title="Toggle vertical stitch cursor"
-          >
-            <MoveVertical className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Stitch Line</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleTogglePin}
-            aria-pressed={Boolean(cursor.pin?.visible)}
-            className={`inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-              cursor.pin?.visible
-                ? 'border-rose-500/40 bg-rose-50 text-rose-700 dark:border-rose-400/40 dark:bg-rose-950/50 dark:text-rose-300 font-semibold'
-                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-            }`}
-            title={
-              cursor.pin?.visible
-                ? 'Remove movable place pin (or drag the pin on the pattern)'
-                : 'Drop a movable place-marker pin onto the pattern'
-            }
-          >
-            {cursor.pin?.visible ? (
-              <PinOff className="w-3.5 h-3.5" aria-hidden="true" />
-            ) : (
-              <Pin className="w-3.5 h-3.5" aria-hidden="true" />
-            )}
-            <span className="hidden sm:inline">{cursor.pin?.visible ? 'Clear Pin' : 'Drop Pin'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              const next = !isDrawingMode;
-              setIsDrawingMode(next);
-              if (next && isCalibratingBox) {
-                onCalibratingBoxChange(false);
-              }
-            }}
-            aria-pressed={isDrawingMode}
-            className={`inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-              isDrawingMode
-                ? 'border-[#0F5C6E] bg-[#0F5C6E] text-white'
-                : pageDrawings.length > 0
-                ? 'border-amber-500/40 bg-amber-50/70 text-amber-800 dark:border-amber-400/40 dark:bg-amber-950/40 dark:text-amber-300'
-                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-            }`}
-            title="Draw freehand marks or scribbles on the pattern"
-          >
-            <PenTool className="w-3.5 h-3.5" aria-hidden="true" />
-            <span className="hidden sm:inline">Draw</span>
-            {pageDrawings.length > 0 && (
-              <span className="font-mono-tabular text-[10px] opacity-80">({pageDrawings.length})</span>
-            )}
-          </button>
-
-          <button
-            type="button"
-            disabled={Boolean(cursor.tuningLocked)}
-            onClick={() => onCalibratingBoxChange(!isCalibratingBox)}
-            aria-pressed={isCalibratingBox}
-            className={`inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
-              isCalibratingBox
-                ? 'border-[#0F5C6E] bg-[#0F5C6E] text-white'
-                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-            }`}
-            title={
-              cursor.tuningLocked
-                ? 'Unlock calibration in Tune panel first'
-                : 'Draw a box on the pattern grid to calibrate row & stitch spacing'
-            }
-          >
-            <Grid className="w-3.5 h-3.5" aria-hidden="true" />
-            <span className="hidden sm:inline">Calibrate Grid</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={toggleNoteMarkers}
-            aria-pressed={showNoteMarkers}
-            className={`inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-              showNoteMarkers
-                ? 'border-amber-500/35 bg-amber-50 text-amber-800 dark:border-amber-400/35 dark:bg-amber-950/50 dark:text-amber-300'
-                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-            }`}
-            title="Show or hide note markers on the pattern"
-          >
-            <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
-            <span className="hidden sm:inline">Markers</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setTapToPlace((v) => !v)}
-            aria-pressed={tapToPlace}
-            disabled={cursor.locked || isCalibratingBox || isDrawingMode}
-            className={`inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-40 ${
-              tapToPlace && !cursor.locked && !isCalibratingBox && !isDrawingMode
-                ? 'border-amber-500/40 bg-amber-50 text-amber-800 dark:border-amber-400/40 dark:bg-amber-950/60 dark:text-amber-300'
-                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-            }`}
-            title="Tap anywhere on pattern to snap cursors (or double-tap anytime)"
-          >
-            <Crosshair className="w-3.5 h-3.5" aria-hidden="true" />
-            <span className="hidden sm:inline">Tap to Place</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onCursorChange({ locked: !cursor.locked })}
-            aria-pressed={cursor.locked}
-            className={`inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-              cursor.locked
-                ? 'border-slate-900 bg-slate-900 text-white dark:border-slate-100 dark:bg-slate-100 dark:text-slate-900'
-                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-            }`}
-            title={cursor.locked ? 'Unlock cursors to drag' : 'Lock cursors to prevent accidental bumps'}
-          >
-            {cursor.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
-            <span>{cursor.locked ? 'Locked' : 'Lock'}</span>
-          </button>
-
-          {onOpenCropModal && (
+        {/* Right: Cursor Visibility, Pin, Draw, Grid Calibration, Paste, Crop & Focus Mode (Condensed into Menus on Smaller Screens) */}
+        <div ref={toolbarMenusRef} className="flex items-center gap-1.5 flex-wrap relative">
+          {!focusMode && !isCompactToolbar && (
             <>
               <button
                 type="button"
-                onClick={() => onOpenCropModal('display')}
-                aria-pressed={hasActiveCrop}
-                title={
-                  sourceType === 'pdf'
-                    ? hasActiveCrop
-                      ? `Adjust or reset crop & angle for PDF page ${currentPage}`
-                      : `Crop borders or straighten PDF page ${currentPage}`
-                    : hasActiveCrop
-                    ? 'Adjust or reset cropped image borders'
-                    : 'Crop out image borders or straighten image'
-                }
+                onClick={() => onCursorChange({ showHorizontal: !cursor.showHorizontal })}
+                aria-pressed={cursor.showHorizontal}
                 className={`inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  hasActiveCrop
-                    ? 'border-[#0F5C6E]/35 bg-[#0F5C6E]/10 text-[#0F5C6E] dark:border-sky-400/35 dark:bg-sky-400/15 dark:text-sky-300 font-semibold'
+                  cursor.showHorizontal
+                    ? 'border-[#0F5C6E]/30 bg-[#0F5C6E]/10 text-[#0F5C6E] dark:border-sky-400/30 dark:bg-sky-400/15 dark:text-sky-300'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                }`}
+                title="Toggle horizontal row cursor"
+              >
+                <MoveHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Row Line</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onCursorChange({ showVertical: !cursor.showVertical })}
+                aria-pressed={cursor.showVertical}
+                className={`inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  cursor.showVertical
+                    ? 'border-[#0F5C6E]/30 bg-[#0F5C6E]/10 text-[#0F5C6E] dark:border-sky-400/30 dark:bg-sky-400/15 dark:text-sky-300'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                }`}
+                title="Toggle vertical stitch cursor"
+              >
+                <MoveVertical className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Stitch Line</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleTogglePin}
+                aria-pressed={Boolean(cursor.pin?.visible)}
+                className={`inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  cursor.pin?.visible
+                    ? 'border-rose-500/40 bg-rose-50 text-rose-700 dark:border-rose-400/40 dark:bg-rose-950/50 dark:text-rose-300 font-semibold'
                     : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300'
                 }`}
+                title={
+                  cursor.pin?.visible
+                    ? 'Remove movable place pin (or drag the pin on the pattern)'
+                    : 'Drop a movable place-marker pin onto the pattern'
+                }
               >
-                <Crop className="w-3.5 h-3.5" aria-hidden="true" />
-                <span className="hidden sm:inline">{hasActiveCrop ? 'Cropped' : 'Crop'}</span>
+                {cursor.pin?.visible ? (
+                  <PinOff className="w-3.5 h-3.5" aria-hidden="true" />
+                ) : (
+                  <Pin className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                <span className="hidden sm:inline">{cursor.pin?.visible ? 'Clear Pin' : 'Drop Pin'}</span>
               </button>
 
               <button
                 type="button"
-                onClick={() => onOpenCropModal('capture')}
-                title={
-                  sourceType === 'pdf'
-                    ? `Capture a portion of PDF page ${currentPage} as a new pattern entry`
-                    : 'Capture a portion of this image as a new pattern entry'
-                }
-                className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                onClick={() => {
+                  const next = !isDrawingMode;
+                  setIsDrawingMode(next);
+                  if (next) {
+                    setIsPastingClip(false);
+                    if (isCalibratingBox) onCalibratingBoxChange(false);
+                  }
+                }}
+                aria-pressed={isDrawingMode}
+                className={`inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  isDrawingMode
+                    ? 'border-[#0F5C6E] bg-[#0F5C6E] text-white'
+                    : pageDrawings.length > 0
+                    ? 'border-amber-500/40 bg-amber-50/70 text-amber-800 dark:border-amber-400/40 dark:bg-amber-950/40 dark:text-amber-300'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                }`}
+                title="Draw or erase freehand marks on the pattern"
               >
-                <Scissors className="w-3.5 h-3.5" aria-hidden="true" />
-                <span className="hidden sm:inline">Capture</span>
+                <PenTool className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">Draw</span>
+                {pageDrawings.length > 0 && (
+                  <span className="font-mono-tabular text-[10px] opacity-80">({pageDrawings.length})</span>
+                )}
               </button>
 
-              {(canSaveThumbnail || (sourceType === 'pdf' && canSavePageThumbnail)) && (
+              <button
+                type="button"
+                disabled={Boolean(cursor.tuningLocked)}
+                onClick={() => onCalibratingBoxChange(!isCalibratingBox)}
+                aria-pressed={isCalibratingBox}
+                className={`inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed ${
+                  isCalibratingBox
+                    ? 'border-[#0F5C6E] bg-[#0F5C6E] text-white'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                }`}
+                title={
+                  cursor.tuningLocked
+                    ? 'Unlock calibration in Tune panel first'
+                    : 'Draw a box on the pattern grid to calibrate row & stitch spacing'
+                }
+              >
+                <Grid className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">Calibrate Grid</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={toggleNoteMarkers}
+                aria-pressed={showNoteMarkers}
+                className={`inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  showNoteMarkers
+                    ? 'border-amber-500/35 bg-amber-50 text-amber-800 dark:border-amber-400/35 dark:bg-amber-950/50 dark:text-amber-300'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                }`}
+                title="Show or hide note markers on the pattern"
+              >
+                <MapPin className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">Markers</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setTapToPlace((v) => !v)}
+                aria-pressed={tapToPlace}
+                disabled={cursor.locked || isCalibratingBox || isDrawingMode || isPastingClip}
+                className={`inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-40 ${
+                  tapToPlace && !cursor.locked && !isCalibratingBox && !isDrawingMode && !isPastingClip
+                    ? 'border-amber-500/40 bg-amber-50 text-amber-800 dark:border-amber-400/40 dark:bg-amber-950/60 dark:text-amber-300'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
+                title="Tap anywhere on pattern to snap cursors (or double-tap anytime)"
+              >
+                <Crosshair className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">Tap to Place</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onCursorChange({ locked: !cursor.locked })}
+                aria-pressed={cursor.locked}
+                className={`inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  cursor.locked
+                    ? 'border-slate-900 bg-slate-900 text-white dark:border-slate-100 dark:bg-slate-100 dark:text-slate-900'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                }`}
+                title={cursor.locked ? 'Unlock cursors to drag' : 'Lock cursors to prevent accidental bumps'}
+              >
+                {cursor.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+                <span>{cursor.locked ? 'Locked' : 'Lock'}</span>
+              </button>
+
+              {onOpenCropModal && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onOpenCropModal('display')}
+                    aria-pressed={hasActiveCrop}
+                    title={
+                      sourceType === 'pdf'
+                        ? hasActiveCrop
+                          ? `Adjust or reset crop & angle for PDF page ${currentPage}`
+                          : `Crop borders or straighten PDF page ${currentPage}`
+                        : hasActiveCrop
+                        ? 'Adjust or reset cropped image borders'
+                        : 'Crop out image borders or straighten image'
+                    }
+                    className={`inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      hasActiveCrop
+                        ? 'border-[#0F5C6E]/35 bg-[#0F5C6E]/10 text-[#0F5C6E] dark:border-sky-400/35 dark:bg-sky-400/15 dark:text-sky-300 font-semibold'
+                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    <Crop className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span className="hidden sm:inline">{hasActiveCrop ? 'Cropped' : 'Crop'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => onOpenCropModal('capture')}
+                    title={
+                      sourceType === 'pdf'
+                        ? `Capture or copy a portion of PDF page ${currentPage}`
+                        : 'Capture or copy a portion of this image'
+                    }
+                    className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Scissors className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span className="hidden sm:inline">Capture / Copy</span>
+                  </button>
+
+                  {(canSaveThumbnail || (sourceType === 'pdf' && canSavePageThumbnail)) && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenCropModal('thumbnail')}
+                      title={
+                        sourceType === 'pdf'
+                          ? 'Select a square thumbnail from any page of this PDF'
+                          : 'Select a square portion of this image as the pattern thumbnail'
+                      }
+                      className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <ImagePlus className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span className="hidden md:inline">Thumb</span>
+                    </button>
+                  )}
+                </>
+              )}
+
+              {copiedClip && onApplyPastedClip && (
                 <button
                   type="button"
-                  onClick={() => onOpenCropModal('thumbnail')}
-                  title={
-                    sourceType === 'pdf'
-                      ? 'Select a square thumbnail from any page of this PDF'
-                      : 'Select a square portion of this image as the pattern thumbnail'
-                  }
-                  className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                  onClick={() => (isPastingClip ? setIsPastingClip(false) : handleStartPasteClip())}
+                  aria-pressed={isPastingClip}
+                  title={`Paste copied clip from ${copiedClip.sourcePatternName} onto this pattern`}
+                  className={`inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    isPastingClip
+                      ? 'border-[#0F5C6E] bg-[#0F5C6E] text-white'
+                      : 'border-[#0F5C6E]/45 bg-[#0F5C6E]/10 text-[#0F5C6E] dark:border-sky-400/45 dark:bg-sky-400/15 dark:text-sky-300 hover:bg-[#0F5C6E]/15'
+                  }`}
                 >
-                  <ImagePlus className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span className="hidden md:inline">Thumb</span>
+                  <ClipboardPaste className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Paste Clip</span>
                 </button>
               )}
+
+              {canEditGrid && onEditGrid && (
+                <button
+                  type="button"
+                  onClick={onEditGrid}
+                  title="Reopen and edit this custom grid pattern"
+                  className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-semibold rounded-lg border border-[#0F5C6E]/35 bg-white dark:bg-slate-800 text-[#0F5C6E] dark:text-sky-300 hover:bg-[#0F5C6E]/8 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Edit Grid</span>
+                </button>
+              )}
+
+              <span
+                className="pl-1 text-[11px] font-mono-tabular text-slate-400 dark:text-slate-500 whitespace-nowrap select-none"
+                title={__APP_BUILD_TIME__ ? `Built ${__APP_BUILD_TIME__}` : undefined}
+              >
+                {__APP_BUILD__}
+              </span>
             </>
           )}
 
-          {canEditGrid && onEditGrid && (
-            <button
-              type="button"
-              onClick={onEditGrid}
-              title="Reopen and edit this custom grid pattern"
-              className="inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-semibold rounded-lg border border-[#0F5C6E]/35 bg-white dark:bg-slate-800 text-[#0F5C6E] dark:text-sky-300 hover:bg-[#0F5C6E]/8 transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Edit Grid</span>
-            </button>
-          )}
+          {/* Condensed Dropdown Menus on Smaller Screens / Narrow Containers */}
+          {!focusMode && isCompactToolbar && (
+            <>
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setOpenCompactMenu((curr) => (curr === 'cursor' ? null : 'cursor'))
+                  }
+                  aria-expanded={openCompactMenu === 'cursor'}
+                  aria-haspopup="menu"
+                  className={`inline-flex items-center gap-1 min-h-[34px] px-2.5 py-1 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                    openCompactMenu === 'cursor' || isDrawingMode || isCalibratingBox || cursor.locked
+                      ? 'border-[#0F5C6E] bg-[#0F5C6E]/10 text-[#0F5C6E] dark:border-sky-400 dark:bg-sky-400/15 dark:text-sky-300'
+                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Cursor</span>
+                  <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
 
-          <span
-            className="pl-1 text-[11px] font-mono-tabular text-slate-400 dark:text-slate-500 whitespace-nowrap select-none"
-            title={__APP_BUILD_TIME__ ? `Built ${__APP_BUILD_TIME__}` : undefined}
-          >
-            {__APP_BUILD__}
-          </span>
+                {openCompactMenu === 'cursor' && (
+                  <div
+                    role="menu"
+                    aria-label="Cursor and drawing controls"
+                    className="absolute right-0 top-full mt-1.5 w-56 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1.5 z-50"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => onCursorChange({ showHorizontal: !cursor.showHorizontal })}
+                      className="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <MoveHorizontal className="w-3.5 h-3.5 text-[#0F5C6E] dark:text-sky-400" />
+                        <span>Row Line</span>
+                      </span>
+                      <span className="text-[11px] font-semibold">{cursor.showHorizontal ? 'On' : 'Off'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => onCursorChange({ showVertical: !cursor.showVertical })}
+                      className="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <MoveVertical className="w-3.5 h-3.5 text-[#0F5C6E] dark:text-sky-400" />
+                        <span>Stitch Line</span>
+                      </span>
+                      <span className="text-[11px] font-semibold">{cursor.showVertical ? 'On' : 'Off'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        handleTogglePin();
+                        setOpenCompactMenu(null);
+                      }}
+                      className="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        {cursor.pin?.visible ? (
+                          <PinOff className="w-3.5 h-3.5 text-rose-500" />
+                        ) : (
+                          <Pin className="w-3.5 h-3.5 text-[#0F5C6E] dark:text-sky-400" />
+                        )}
+                        <span>{cursor.pin?.visible ? 'Clear Place Pin' : 'Drop Place Pin'}</span>
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        const next = !isDrawingMode;
+                        setIsDrawingMode(next);
+                        if (next) {
+                          setIsPastingClip(false);
+                          if (isCalibratingBox) onCalibratingBoxChange(false);
+                        }
+                        setOpenCompactMenu(null);
+                      }}
+                      className="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <PenTool className="w-3.5 h-3.5 text-[#0F5C6E] dark:text-sky-400" />
+                        <span>Draw / Erase</span>
+                      </span>
+                      <span className="text-[11px] font-semibold">
+                        {isDrawingMode ? 'Active' : pageDrawings.length > 0 ? `${pageDrawings.length}` : 'Off'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={Boolean(cursor.tuningLocked)}
+                      onClick={() => {
+                        onCalibratingBoxChange(!isCalibratingBox);
+                        setOpenCompactMenu(null);
+                      }}
+                      className="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between cursor-pointer disabled:opacity-40"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <Grid className="w-3.5 h-3.5 text-[#0F5C6E] dark:text-sky-400" />
+                        <span>Calibrate Grid</span>
+                      </span>
+                      <span className="text-[11px] font-semibold">{isCalibratingBox ? 'Active' : 'Start'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={toggleNoteMarkers}
+                      className="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <MapPin className="w-3.5 h-3.5 text-[#0F5C6E] dark:text-sky-400" />
+                        <span>Note Markers</span>
+                      </span>
+                      <span className="text-[11px] font-semibold">{showNoteMarkers ? 'On' : 'Off'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={cursor.locked || isCalibratingBox || isDrawingMode || isPastingClip}
+                      onClick={() => setTapToPlace((v) => !v)}
+                      className="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between cursor-pointer disabled:opacity-40"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <Crosshair className="w-3.5 h-3.5 text-[#0F5C6E] dark:text-sky-400" />
+                        <span>Tap to Place</span>
+                      </span>
+                      <span className="text-[11px] font-semibold">{tapToPlace ? 'On' : 'Off'}</span>
+                    </button>
+
+                    <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => onCursorChange({ locked: !cursor.locked })}
+                      className="w-full px-3.5 py-2 text-left text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        {cursor.locked ? (
+                          <Lock className="w-3.5 h-3.5 text-amber-500" />
+                        ) : (
+                          <Unlock className="w-3.5 h-3.5 text-[#0F5C6E] dark:text-sky-400" />
+                        )}
+                        <span>{cursor.locked ? 'Unlock Cursors' : 'Lock Cursors'}</span>
+                      </span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setOpenCompactMenu((curr) => (curr === 'tools' ? null : 'tools'))
+                  }
+                  aria-expanded={openCompactMenu === 'tools'}
+                  aria-haspopup="menu"
+                  className={`inline-flex items-center gap-1 min-h-[34px] px-2.5 py-1 text-xs font-semibold rounded-lg border transition-colors cursor-pointer whitespace-nowrap ${
+                    openCompactMenu === 'tools' || isPastingClip || copiedClip
+                      ? 'border-[#0F5C6E] bg-[#0F5C6E]/10 text-[#0F5C6E] dark:border-sky-400 dark:bg-sky-400/15 dark:text-sky-300'
+                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  <MoreHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Tools</span>
+                  <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+
+                {openCompactMenu === 'tools' && (
+                  <div
+                    role="menu"
+                    aria-label="Pattern editing tools"
+                    className="absolute right-0 top-full mt-1.5 w-56 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1.5 z-50"
+                  >
+                    {onOpenCropModal && (
+                      <>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setOpenCompactMenu(null);
+                            onOpenCropModal('display');
+                          }}
+                          className="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                        >
+                          <Crop className="w-3.5 h-3.5 text-[#0F5C6E] dark:text-sky-400" />
+                          <span>{hasActiveCrop ? 'Edit Crop / Angle' : 'Crop / Straighten'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setOpenCompactMenu(null);
+                            onOpenCropModal('capture');
+                          }}
+                          className="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                        >
+                          <Scissors className="w-3.5 h-3.5 text-[#0F5C6E] dark:text-sky-400" />
+                          <span>Capture / Copy Clip</span>
+                        </button>
+
+                        {(canSaveThumbnail || (sourceType === 'pdf' && canSavePageThumbnail)) && (
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setOpenCompactMenu(null);
+                              onOpenCropModal('thumbnail');
+                            }}
+                            className="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                          >
+                            <ImagePlus className="w-3.5 h-3.5 text-[#0F5C6E] dark:text-sky-400" />
+                            <span>Set Thumbnail</span>
+                          </button>
+                        )}
+                      </>
+                    )}
+
+                    {copiedClip && onApplyPastedClip && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={handleStartPasteClip}
+                        className="w-full px-3.5 py-2 text-left text-xs font-semibold text-[#0F5C6E] dark:text-sky-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                      >
+                        <ClipboardPaste className="w-3.5 h-3.5" />
+                        <span>Paste Copied Clip</span>
+                      </button>
+                    )}
+
+                    {canEditGrid && onEditGrid && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setOpenCompactMenu(null);
+                          onEditGrid();
+                        }}
+                        className="w-full px-3.5 py-2 text-left text-xs font-semibold text-[#0F5C6E] dark:text-sky-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>Edit Custom Grid</span>
+                      </button>
+                    )}
+
+                    <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                    <div className="px-3.5 py-1 text-[10px] font-mono-tabular text-slate-400">
+                      Build {__APP_BUILD__}
+                    </div>
+                  </div>
+                )}
+              </div>
             </>
           )}
 
@@ -1028,70 +1794,218 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
               ) : (
                 <Maximize2 className="w-3.5 h-3.5" aria-hidden="true" />
               )}
-              <span>{focusMode ? 'Restore UI' : 'Focus Mode'}</span>
+              <span className={isCompactToolbar ? 'hidden sm:inline' : ''}>
+                {focusMode ? 'Restore UI' : 'Focus Mode'}
+              </span>
             </button>
           )}
         </div>
       </div>
 
-      {/* Freehand Scribble Drawing Toolbar */}
-      {isDrawingMode && !isCalibratingBox && !focusMode && (
-        <div className="px-3 sm:px-4 py-2 border-b border-amber-200 dark:border-amber-900/50 bg-amber-50/70 dark:bg-slate-900/95 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-3">
-            <span className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-              Draw on {sourceType === 'pdf' ? `Page ${currentPage}` : 'Pattern'}
+      {/* Copied Clip Quick Action Banner */}
+      {copiedClip && !isPastingClip && !focusMode && onApplyPastedClip && (
+        <div className="px-3 sm:px-4 py-1.5 border-b border-[#0F5C6E]/25 bg-[#0F5C6E]/8 dark:bg-sky-950/40 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs text-slate-800 dark:text-slate-100 min-w-0">
+            <ClipboardPaste className="w-3.5 h-3.5 text-[#0F5C6E] dark:text-sky-400 shrink-0" />
+            <span className="truncate">
+              Clip ready from <span className="font-semibold">{copiedClip.sourcePatternName}</span> (
+              {copiedClip.width}×{copiedClip.height}px)
             </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleStartPasteClip}
+              className="h-7 px-2.5 rounded-lg bg-[#0F5C6E] hover:bg-[#0D4B59] text-white text-xs font-semibold cursor-pointer"
+            >
+              Place &amp; Paste Here
+            </button>
+            {onClearCopiedClip && (
+              <button
+                type="button"
+                onClick={onClearCopiedClip}
+                aria-label="Discard copied clip"
+                className="h-7 px-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800 cursor-pointer"
+              >
+                Discard
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
-            <div className="flex items-center gap-1.5" role="group" aria-label="Ink color">
-              {DRAW_COLORS.map((c) => (
-                <button
-                  key={c.hex}
-                  type="button"
-                  onClick={() => setDrawColor(c.hex)}
-                  aria-label={`Ink color ${c.label}`}
-                  aria-pressed={drawColor === c.hex}
-                  className={`w-6 h-6 rounded-full flex items-center justify-center cursor-pointer border-2 ${
-                    drawColor === c.hex
-                      ? 'border-slate-900 dark:border-white scale-110'
-                      : 'border-transparent opacity-80 hover:opacity-100'
-                  }`}
-                >
-                  <span
-                    className="w-4 h-4 rounded-full"
-                    style={{ backgroundColor: c.hex }}
-                  />
-                </button>
-              ))}
+      {/* Paste-Clip Placement Bar */}
+      {isPastingClip && copiedClip && !focusMode && (
+        <div className="px-3 sm:px-4 py-2 border-b border-[#0F5C6E]/35 bg-[#0F5C6E]/10 dark:bg-sky-950/50 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-800 dark:text-slate-100">
+            <span className="font-semibold">
+              Drag or resize the clip anywhere (even beyond edges to grow page size)
+            </span>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={lockClipAspect}
+                onChange={(e) => setLockClipAspect(e.target.checked)}
+                className="w-3.5 h-3.5 accent-[#0F5C6E]"
+              />
+              <span>Lock aspect</span>
+            </label>
+            {pasteWillExpand && (
+              <span className="px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 font-semibold text-[11px]">
+                Page canvas will auto-expand
+              </span>
+            )}
+            {pasteError && (
+              <span className="text-red-600 dark:text-red-400 font-medium">{pasteError}</span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {canOverwriteTargetFile && (
+              <button
+                type="button"
+                disabled={isApplyingPaste}
+                onClick={() => void handleConfirmApplyPaste(false)}
+                className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-[#0F5C6E] hover:bg-[#0D4B59] text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                <Check className="w-3.5 h-3.5" />
+                <span>{isApplyingPaste ? 'Applying...' : 'Apply to Pattern'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={isApplyingPaste}
+              onClick={() => void handleConfirmApplyPaste(true)}
+              className={`inline-flex items-center gap-1 h-8 px-3 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50 ${
+                canOverwriteTargetFile
+                  ? 'border border-[#0F5C6E]/40 bg-white dark:bg-slate-800 text-[#0F5C6E] dark:text-sky-300 hover:bg-[#0F5C6E]/10'
+                  : 'bg-[#0F5C6E] hover:bg-[#0D4B59] text-white'
+              }`}
+            >
+              <Check className="w-3.5 h-3.5" />
+              <span>{isApplyingPaste ? 'Saving...' : 'Save as New Copy'}</span>
+            </button>
+            <button
+              type="button"
+              disabled={isApplyingPaste}
+              onClick={() => setIsPastingClip(false)}
+              className="h-8 px-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Freehand Scribble Drawing & Eraser Toolbar */}
+      {isDrawingMode && !isCalibratingBox && !isPastingClip && !focusMode && (
+        <div className="px-3 sm:px-4 py-2 border-b border-amber-200 dark:border-amber-900/50 bg-amber-50/70 dark:bg-slate-900/95 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setDrawTool('pen');
+                  setEraserPointerPt(null);
+                }}
+                aria-pressed={drawTool === 'pen'}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
+                  drawTool === 'pen'
+                    ? 'bg-[#0F5C6E] text-white'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <PenTool className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Pen</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setDrawTool('eraser')}
+                aria-pressed={drawTool === 'eraser'}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
+                  drawTool === 'eraser'
+                    ? 'bg-rose-600 text-white'
+                    : 'text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <Eraser className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Eraser</span>
+              </button>
             </div>
 
-            <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-0.5 text-[11px]">
-              {DRAW_WIDTHS.map((w) => (
-                <button
-                  key={w.label}
-                  type="button"
-                  onClick={() => setDrawWidth(w.value)}
-                  aria-pressed={drawWidth === w.value}
-                  className={`px-2 py-0.5 rounded-md font-medium cursor-pointer ${
-                    drawWidth === w.value
-                      ? 'bg-[#0F5C6E] text-white'
-                      : 'text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  {w.label}
-                </button>
-              ))}
-            </div>
+            {drawTool === 'pen' ? (
+              <>
+                <div className="flex items-center gap-1.5" role="group" aria-label="Ink color">
+                  {DRAW_COLORS.map((c) => (
+                    <button
+                      key={c.hex}
+                      type="button"
+                      onClick={() => setDrawColor(c.hex)}
+                      aria-label={`Ink color ${c.label}`}
+                      aria-pressed={drawColor === c.hex}
+                      className={`w-6 h-6 rounded-full flex items-center justify-center cursor-pointer border-2 ${
+                        drawColor === c.hex
+                          ? 'border-slate-900 dark:border-white scale-110'
+                          : 'border-transparent opacity-80 hover:opacity-100'
+                      }`}
+                    >
+                      <span
+                        className="w-4 h-4 rounded-full"
+                        style={{ backgroundColor: c.hex }}
+                      />
+                    </button>
+                  ))}
+                </div>
+
+                <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-0.5 text-[11px]">
+                  {DRAW_WIDTHS.map((w) => (
+                    <button
+                      key={w.label}
+                      type="button"
+                      onClick={() => setDrawWidth(w.value)}
+                      aria-pressed={drawWidth === w.value}
+                      className={`px-2 py-0.5 rounded-md font-medium cursor-pointer ${
+                        drawWidth === w.value
+                          ? 'bg-[#0F5C6E] text-white'
+                          : 'text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {w.label}
+                    </button>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-0.5 text-[11px]">
+                <span className="px-1.5 text-slate-500 dark:text-slate-400 font-medium">Size:</span>
+                {ERASER_RADII.map((er) => (
+                  <button
+                    key={er.label}
+                    type="button"
+                    onClick={() => setEraserSize(er.value)}
+                    aria-pressed={eraserSize === er.value}
+                    className={`px-2 py-0.5 rounded-md font-medium cursor-pointer ${
+                      eraserSize === er.value
+                        ? 'bg-rose-600 text-white'
+                        : 'text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {er.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              disabled={pageDrawings.length === 0}
-              onClick={handleUndoLastStroke}
+              disabled={pageDrawings.length === 0 && !hasUndoHistory}
+              onClick={handleUndoLastDrawAction}
               className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
             >
               <Undo2 className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Undo Stroke</span>
+              <span>Undo</span>
             </button>
 
             <button
@@ -1100,13 +2014,16 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
               onClick={() => setIsClearDrawingsConfirmOpen(true)}
               className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border border-red-200 dark:border-red-900/50 bg-white dark:bg-slate-800 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-40 cursor-pointer"
             >
-              <Eraser className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>Clear Scribbles</span>
+              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Clear All</span>
             </button>
 
             <button
               type="button"
-              onClick={() => setIsDrawingMode(false)}
+              onClick={() => {
+                setIsDrawingMode(false);
+                setEraserPointerPt(null);
+              }}
               className="inline-flex items-center gap-1 h-8 px-3 rounded-lg bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-semibold cursor-pointer"
             >
               <Check className="w-3.5 h-3.5" aria-hidden="true" />
@@ -1213,7 +2130,9 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
       {/* Pattern Scroll Viewport */}
       <div
         ref={scrollContainerRef}
-        className="flex-1 overflow-auto p-3 sm:p-6 flex justify-center items-start"
+        className={`flex-1 overflow-auto flex justify-center items-start ${
+          isPastingClip ? 'p-16 sm:p-24' : 'p-3 sm:p-6'
+        }`}
       >
         {loadError ? (
           <div className="max-w-md w-full my-12 rounded-xl border border-red-200 dark:border-red-900/60 bg-white dark:bg-slate-900 p-6 text-center">
@@ -1227,7 +2146,7 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
             onDoubleClick={handleStageDoubleClick}
             style={{ width: `${Math.floor(displayWidth)}px` }}
             className={`relative shrink-0 bg-white shadow-sm border border-slate-200 dark:border-slate-700 select-none ${
-              tapToPlace && !cursor.locked && !isCalibratingBox ? 'cursor-crosshair' : ''
+              tapToPlace && !cursor.locked && !isCalibratingBox && !isPastingClip ? 'cursor-crosshair' : ''
             }`}
           >
             {sourceType === 'pdf' ? (
@@ -1255,15 +2174,29 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
               />
             ) : null}
 
-            {/* Freehand Scribbles SVG Layer (Saved + Live In-Progress Stroke) */}
-            {(pageDrawings.length > 0 || activeStroke) && (
+            {/* Live Expanded Canvas Frame Preview when pasting outside existing pattern bounds */}
+            {isPastingClip && pasteWillExpand && (
+              <div
+                aria-hidden="true"
+                style={{
+                  left: `${pasteExpandMinX}%`,
+                  top: `${pasteExpandMinY}%`,
+                  width: `${pasteExpandMaxX - pasteExpandMinX}%`,
+                  height: `${pasteExpandMaxY - pasteExpandMinY}%`,
+                }}
+                className="absolute border-2 border-dashed border-[#0F5C6E] bg-white/60 dark:bg-white/25 pointer-events-none z-5"
+              />
+            )}
+
+            {/* Freehand Scribbles SVG Layer (Saved + Live In-Progress / Eraser Preview) */}
+            {(displayedPageDrawings.length > 0 || activeStroke) && (
               <svg
                 viewBox="0 0 100 100"
                 preserveAspectRatio="none"
                 aria-hidden="true"
                 className="absolute inset-0 w-full h-full pointer-events-none z-18"
               >
-                {[...pageDrawings, ...(activeStroke ? [activeStroke] : [])].map((stroke) => {
+                {[...displayedPageDrawings, ...(activeStroke ? [activeStroke] : [])].map((stroke) => {
                   if (stroke.points.length === 0) return null;
                   if (stroke.points.length === 1) {
                     const p = stroke.points[0];
@@ -1295,17 +2228,89 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
               </svg>
             )}
 
-            {/* Freehand Drawing Surface */}
-            {isDrawingMode && !isCalibratingBox && (
+            {/* Freehand Drawing / Eraser Surface */}
+            {isDrawingMode && !isCalibratingBox && !isPastingClip && (
               <div
                 onPointerDown={handleDrawPointerDown}
                 onPointerMove={handleDrawPointerMove}
                 onPointerUp={handleDrawPointerUp}
                 onPointerCancel={handleDrawPointerUp}
+                onPointerLeave={() => {
+                  if (!isErasingRef.current) setEraserPointerPt(null);
+                }}
                 onClick={(e) => e.stopPropagation()}
                 style={{ touchAction: 'none' }}
-                className="absolute inset-0 z-34 cursor-crosshair bg-transparent"
-              />
+                className={`absolute inset-0 z-34 bg-transparent ${
+                  drawTool === 'eraser' ? 'cursor-none' : 'cursor-crosshair'
+                }`}
+              >
+                {drawTool === 'eraser' && eraserPointerPt && (
+                  <div
+                    aria-hidden="true"
+                    style={{
+                      left: `${eraserPointerPt.x}%`,
+                      top: `${eraserPointerPt.y}%`,
+                      width: `${eraserSize * 2}%`,
+                      aspectRatio: '1 / 1',
+                    }}
+                    className="absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-rose-600 bg-rose-500/15 pointer-events-none"
+                  />
+                )}
+              </div>
+            )}
+
+            {/* Interactive Paste-Clip Placement Overlay */}
+            {isPastingClip && copiedClip && (
+              <div
+                style={{
+                  left: `${clipRect.xPercent}%`,
+                  top: `${clipRect.yPercent}%`,
+                  width: `${clipRect.widthPercent}%`,
+                  height: `${clipRect.heightPercent}%`,
+                  touchAction: 'none',
+                }}
+                onPointerDown={handleStartClipDrag('move')}
+                onPointerMove={handleClipDragMove}
+                onPointerUp={handleClipDragEnd}
+                onPointerCancel={handleClipDragEnd}
+                onClick={(e) => e.stopPropagation()}
+                className="absolute z-38 border-2 border-[#0F5C6E] bg-white/90 shadow-xl cursor-move group"
+              >
+                <img
+                  src={copiedClip.previewUrl}
+                  alt="Copied clip preview"
+                  draggable={false}
+                  className="w-full h-full object-fill pointer-events-none select-none"
+                />
+                <span className="pointer-events-none absolute left-1 top-1 px-1.5 py-0.5 rounded bg-[#0F5C6E]/90 text-white text-[10px] font-semibold shadow-xs">
+                  Drag / Resize
+                </span>
+
+                {(['nw', 'ne', 'sw', 'se'] as const).map((corner) => {
+                  const posClass =
+                    corner === 'nw'
+                      ? '-top-2 -left-2 cursor-nwse-resize'
+                      : corner === 'ne'
+                      ? '-top-2 -right-2 cursor-nesw-resize'
+                      : corner === 'sw'
+                      ? '-bottom-2 -left-2 cursor-nesw-resize'
+                      : '-bottom-2 -right-2 cursor-nwse-resize';
+                  return (
+                    <button
+                      key={corner}
+                      type="button"
+                      aria-label={`Resize pasted clip ${corner}`}
+                      onPointerDown={handleStartClipDrag(corner)}
+                      onPointerMove={handleClipDragMove}
+                      onPointerUp={handleClipDragEnd}
+                      onPointerCancel={handleClipDragEnd}
+                      onClick={(e) => e.stopPropagation()}
+                      style={{ touchAction: 'none' }}
+                      className={`absolute ${posClass} w-4 h-4 rounded-full bg-white border-2 border-[#0F5C6E] shadow-md`}
+                    />
+                  );
+                })}
+              </div>
             )}
 
             {/* Grid Box Calibration Drawing Layer */}

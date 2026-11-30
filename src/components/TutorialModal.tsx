@@ -29,37 +29,32 @@ interface TutorialStep {
 const TUTORIAL_STEPS: TutorialStep[] = [
   {
     id: 'patterns',
-    title: '1. Importing & Managing Patterns',
-    summary: 'Import PDF patterns or image charts, switch projects, and keep each pattern synced.',
+    title: '1. Knitting Projects, Folders & Pattern Editing',
+    summary: 'Bundle patterns into Knitting Projects, organize folders, and composite clips across patterns.',
     icon: <FolderOpen className="w-5 h-5 text-[#0F5C6E] dark:text-sky-400" />,
     points: [
       {
-        heading: 'Pattern Library, Search & Public Patterns',
+        heading: 'Multi-Pattern Knitting Projects & Folders',
         detail:
-          'Click your active pattern name in the top bar to open the Pattern Library. Search across all available patterns by pattern name or user (@username or display name), switch between My Patterns and Shared & Public, and toggle any pattern you own between Private and Public.',
+          'Open Projects in the top bar to bundle multiple patterns into a project with its own saved row/stitch counts, notes, cursors, and Quick-Switch toolbar pins. Inside the Pattern Library, create nested folders to keep charts organized.',
       },
       {
         heading: 'Create & Edit Custom Grid Patterns',
         detail:
-          'Click Create Grid to build a custom stitch grid, upload knitting images or pick symbols, paint cells by clicking or dragging, and choose Private or Public visibility. Any custom grid pattern you own can be reopened and modified later with Edit Grid in the Pattern Library or canvas toolbar.',
+          'Click Create Grid to build a custom stitch grid, upload knitting images or pick symbols, paint cells by clicking or dragging, and choose Private or Public visibility. Reopen owned grid charts anytime via Edit Grid.',
       },
       {
-        heading: 'Crop, Straighten, Capture & PDF Page Thumbnails',
+        heading: 'Crop, Capture, Copy & Paste Across Patterns',
         detail:
-          'On uploaded images or PDFs, click Crop to trim borders on individual pages or switch to Straighten Line to level tilted charts horizontally. Click Capture to turn a clipped region into a new pattern, click Thumb to pick a square cover or PDF Page Thumbnail for quick switching, or click Pin P# in the PDF bar to pin the current page right onto the Quick-Switch toolbar.',
+          'Click Crop to trim borders or level tilted charts horizontally. Click Capture / Copy to either save a cropped region as a new pattern OR Copy Clip, then switch to another pattern and drag/resize to paste it—the canvas expands automatically if placed beyond existing margins!',
       },
       {
-        heading: 'Focus Mode, UI Scaling & Responsive Menu',
+        heading: 'Drawing Pen, Eraser, Drop Pin & Focus Mode',
         detail:
-          'Click Focus Mode in the toolbar to collapse the top navigation, secondary controls, and side panels down to compact collapsed strips while keeping the Quick-Switch bar and pattern view open—click Restore UI anytime to bring everything back. Adjust button and text size anytime using Size (75%–135%), and on narrower screens extra top-bar buttons move into Menu.',
-      },
-      {
-        heading: 'Zoom, Drop Pin & Freehand Scribbles',
-        detail:
-          'Zoom smoothly, drag anywhere along row or stitch lines to reposition them, drop a movable Place Pin anywhere on your pattern to hold your spot, or toggle Draw to sketch freehand ink notes right over the chart (saved automatically and included in exported PDFs, with Undo and Clear Scribbles).',
+          'Toggle Draw to sketch ink strokes or switch to the Eraser tool to erase parts of drawn ink (saved and exported on PDFs, with Undo). On smaller screens, toolbar buttons neatly condense into Cursor and Tools dropdowns.',
       },
     ],
-    tip: 'Click your current pattern name in the top bar anytime to search the Pattern Library, crop or straighten pages, toggle Public/Private visibility, or edit saved grid patterns.',
+    tip: 'Click Focus Mode anytime to collapse secondary panels while keeping the Quick-Switch bar and pattern stage full-size.',
   },
   {
     id: 'counters',
@@ -68,19 +63,19 @@ const TUTORIAL_STEPS: TutorialStep[] = [
     icon: <Hash className="w-5 h-5 text-[#0F5C6E] dark:text-sky-400" />,
     points: [
       {
-        heading: 'Compact Counter Cards & Options Menu',
+        heading: 'Compact Counter Cards, Colors & Background Strength',
         detail:
-          'Use the large + button and compact - button (or keyboard Up/Down/Left/Right) to count stitches and rows. Open the ⋮ menu at the top right of any counter to reset it, delete it, pick colors, show/hide descriptions, or set its Collapsed Tap direction (+1 Up or -1 Down).',
+          'Use the large + button and compact - button (or keyboard Up/Down/Left/Right) to step counters. Open the ⋮ menu at the top right of any counter to reset, delete, pick accent colors, adjust Background Strength (15%–90%), or set its Collapsed Tap direction.',
       },
       {
-        heading: 'Collapsible Counters Strip',
+        heading: 'Collapsible Counters Strip with Long-Press Menu',
         detail:
-          'Collapse the Counters panel with the chevron in its header to reclaim chart space while keeping compact clickable count tiles that step up or down per each counter’s menu setting.',
+          'Collapse the Counters panel to show compact tap-to-count tiles. Press and hold (long press) or right-click any collapsed counter tile to open its quick menu right from collapsed mode.',
       },
       {
         heading: 'Up to 5 Extra Color-Coded Counters',
         detail:
-          'Add up to 5 extra color-coded counters for raglan increases, neckline shaping, or sleeve stripes—each with optional targets and descriptions.',
+          'Add up to 5 extra color-coded counters for raglan increases, neckline shaping, or sleeve stripes—each with optional targets, custom background strength, and descriptions.',
       },
     ],
     tip: 'Deleting or resetting non-empty counters, clearing scribbles, or removing notes/patterns always prompts for confirmation first so progress is never lost by accident.',

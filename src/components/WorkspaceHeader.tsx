@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
+  Briefcase,
   ChevronDown,
   FileDown,
   FolderOpen,
@@ -32,6 +33,7 @@ interface HeaderActionItem {
 
 interface WorkspaceHeaderProps {
   activeProjectName: string;
+  activeKnittingProjectName?: string | null;
   currentUser: AuthUser;
   theme: 'light' | 'dark';
   uiScale: number;
@@ -39,6 +41,7 @@ interface WorkspaceHeaderProps {
   isExporting: boolean;
   onChangeUiScale: (nextScale: number) => void;
   onToggleFocusMode: () => void;
+  onOpenProjects?: () => void;
   onOpenLibrary: () => void;
   onImportFile: () => void;
   onOpenGridBuilder: () => void;
@@ -51,6 +54,7 @@ interface WorkspaceHeaderProps {
 
 export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
   activeProjectName,
+  activeKnittingProjectName = null,
   currentUser,
   theme,
   uiScale,
@@ -58,6 +62,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
   isExporting,
   onChangeUiScale,
   onToggleFocusMode,
+  onOpenProjects,
   onOpenLibrary,
   onImportFile,
   onOpenGridBuilder,
@@ -74,6 +79,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
 
   const navRef = useRef<HTMLElement>(null);
   const patternBtnRef = useRef<HTMLButtonElement>(null);
+  const projectsBtnRef = useRef<HTMLButtonElement>(null);
   const menuWrapperRef = useRef<HTMLDivElement>(null);
   const scalePopoverRef = useRef<HTMLDivElement>(null);
   const measureItemRefs = useRef<Record<string, HTMLSpanElement | null>>({});
@@ -179,8 +185,13 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
 
     const navWidth = navEl.clientWidth;
     const patternWidth = patternEl.getBoundingClientRect().width;
-    const gapPx = 16; // matches gap-4
-    const remaining = navWidth - patternWidth - gapPx;
+    const projectsWidth = projectsBtnRef.current
+      ? projectsBtnRef.current.getBoundingClientRect().width
+      : 0;
+    const gapPx = 14;
+    const fixedControlsWidth =
+      patternWidth + (projectsWidth > 0 ? projectsWidth + gapPx : 0) + gapPx;
+    const remaining = navWidth - fixedControlsWidth;
 
     const itemWidths = actionItems.map((item) => {
       const el = measureItemRefs.current[item.id];
@@ -218,7 +229,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
 
   useLayoutEffect(() => {
     recalculateOverflow();
-  }, [recalculateOverflow, activeProjectName, uiScale]);
+  }, [recalculateOverflow, activeProjectName, activeKnittingProjectName, uiScale]);
 
   useEffect(() => {
     const navEl = navRef.current;
@@ -323,17 +334,38 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
         </span>
       </div>
 
-      {/* Zone 2: Pattern switcher + dynamically fitting action links + responsive overflow menu */}
+      {/* Zone 2: Pattern & Project switchers + dynamically fitting action links + responsive overflow menu */}
       <nav
         ref={navRef}
         aria-label="Workspace actions"
-        className="flex-1 min-w-0 flex items-center justify-center sm:justify-start gap-4 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300"
+        className="flex-1 min-w-0 flex items-center justify-center sm:justify-start gap-3 sm:gap-4 text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300"
       >
+        {onOpenProjects && (
+          <button
+            ref={projectsBtnRef}
+            type="button"
+            onClick={onOpenProjects}
+            className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border whitespace-nowrap shrink-0 cursor-pointer max-w-[100px] sm:max-w-[155px] transition-colors ${
+              activeKnittingProjectName
+                ? 'border-[#0F5C6E]/35 bg-[#0F5C6E]/10 text-[#0F5C6E] dark:border-sky-400/35 dark:bg-sky-400/15 dark:text-sky-300 font-semibold'
+                : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 text-slate-700 dark:text-slate-200 hover:border-[#0F5C6E]'
+            }`}
+            title={
+              activeKnittingProjectName
+                ? `Active Knitting Project: ${activeKnittingProjectName} (Click to switch or manage projects)`
+                : 'Open Multi-Pattern Knitting Projects'
+            }
+          >
+            <Briefcase className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span className="truncate">{activeKnittingProjectName || 'Projects'}</span>
+          </button>
+        )}
+
         <button
           ref={patternBtnRef}
           type="button"
           onClick={onOpenLibrary}
-          className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer max-w-[120px] sm:max-w-[200px]"
+          className="inline-flex items-center gap-1.5 hover:text-slate-900 dark:hover:text-white hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer max-w-[104px] sm:max-w-[185px]"
           title={`Open Pattern Library (${activeProjectName})`}
         >
           <FolderOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { PatternProject } from '../types/pattern';
-import { savePatternStateToServer } from '../utils/api';
+import { savePatternStateToServer, saveProjectPatternStateToServer } from '../utils/api';
 import { cacheProjectForUser } from '../utils/storage';
 
 export type AutoSaveStatus = 'synced' | 'pending' | 'saving' | 'offline';
@@ -8,6 +8,7 @@ export type AutoSaveStatus = 'synced' | 'pending' | 'saving' | 'offline';
 interface UseAutoSavePatternOptions {
   userId: string | null;
   project: PatternProject | null;
+  activeKnittingProjectId?: string | null;
   dirtyRevision: number;
   idleDelayMs?: number;
 }
@@ -15,26 +16,37 @@ interface UseAutoSavePatternOptions {
 export function useAutoSavePattern({
   userId,
   project,
+  activeKnittingProjectId = null,
   dirtyRevision,
   idleDelayMs = 2500,
 }: UseAutoSavePatternOptions) {
   const [syncStatus, setSyncStatus] = useState<AutoSaveStatus>('synced');
 
-  const pendingSnapshotRef = useRef<{ userId: string; project: PatternProject } | null>(null);
+  const pendingSnapshotRef = useRef<{
+    userId: string;
+    project: PatternProject;
+    knittingProjectId: string | null;
+  } | null>(null);
   const latestProjectRef = useRef<PatternProject | null>(project);
   latestProjectRef.current = project;
+  const activeKnittingProjectIdRef = useRef<string | null>(activeKnittingProjectId);
+  activeKnittingProjectIdRef.current = activeKnittingProjectId;
 
   const timerRef = useRef<number | null>(null);
   const lastHandledRevisionRef = useRef<number>(0);
 
   const performSync = useCallback(
-    async (snapshot: { userId: string; project: PatternProject }, keepalive = false) => {
-      const { project: proj } = snapshot;
+    async (
+      snapshot: { userId: string; project: PatternProject; knittingProjectId: string | null },
+      keepalive = false
+    ) => {
+      const { project: proj, knittingProjectId } = snapshot;
       // Clear pending marker optimistically; restore if network fails
       if (
         pendingSnapshotRef.current &&
         pendingSnapshotRef.current.project.id === proj.id &&
-        pendingSnapshotRef.current.project.updatedAt === proj.updatedAt
+        pendingSnapshotRef.current.project.updatedAt === proj.updatedAt &&
+        pendingSnapshotRef.current.knittingProjectId === knittingProjectId
       ) {
         pendingSnapshotRef.current = null;
       }
@@ -44,17 +56,32 @@ export function useAutoSavePattern({
       }
 
       try {
-        await savePatternStateToServer(
-          proj.id,
-          {
-            currentPage: proj.currentPage,
-            pageCount: proj.pageCount,
-            cursor: proj.cursor,
-            counters: proj.counters,
-            notes: proj.notes,
-          },
-          keepalive
-        );
+        if (knittingProjectId) {
+          await saveProjectPatternStateToServer(
+            knittingProjectId,
+            proj.id,
+            {
+              currentPage: proj.currentPage,
+              cursor: proj.cursor,
+              counters: proj.counters,
+              notes: proj.notes,
+              updatedAt: proj.updatedAt,
+            },
+            keepalive
+          );
+        } else {
+          await savePatternStateToServer(
+            proj.id,
+            {
+              currentPage: proj.currentPage,
+              pageCount: proj.pageCount,
+              cursor: proj.cursor,
+              counters: proj.counters,
+              notes: proj.notes,
+            },
+            keepalive
+          );
+        }
         if (!keepalive && !pendingSnapshotRef.current) {
           setSyncStatus('synced');
         }
@@ -82,11 +109,14 @@ export function useAutoSavePattern({
     if (dirtyRevision === lastHandledRevisionRef.current) return;
     lastHandledRevisionRef.current = dirtyRevision;
 
-    const snapshot = { userId, project: activeProj };
+    const knittingProjectId = activeKnittingProjectIdRef.current;
+    const snapshot = { userId, project: activeProj, knittingProjectId };
     pendingSnapshotRef.current = snapshot;
 
-    // Persist immediately to local IndexedDB for instant offline safety
-    cacheProjectForUser(userId, activeProj).catch(() => {});
+    // Persist immediately to local IndexedDB for instant offline safety when in personal workspace
+    if (!knittingProjectId) {
+      cacheProjectForUser(userId, activeProj).catch(() => {});
+    }
 
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
@@ -115,12 +145,16 @@ export function useAutoSavePattern({
     };
   }, [userId, dirtyRevision, idleDelayMs, performSync]);
 
-  // If switching patterns while a change is still inside the idle window, save immediately
+  // If switching patterns or projects while a change is still inside the idle window, save immediately
   useEffect(() => {
     const activeId = project?.id;
+    const activeKpId = activeKnittingProjectId;
     return () => {
       const pending = pendingSnapshotRef.current;
-      if (pending && pending.project.id === activeId) {
+      if (
+        pending &&
+        (pending.project.id === activeId || pending.knittingProjectId === activeKpId)
+      ) {
         if (timerRef.current !== null) {
           window.clearTimeout(timerRef.current);
           timerRef.current = null;
@@ -128,7 +162,7 @@ export function useAutoSavePattern({
         void performSync(pending, true);
       }
     };
-  }, [project?.id, performSync]);
+  }, [project?.id, activeKnittingProjectId, performSync]);
 
   // Auto-sync immediately when browser backgrounds/closes or regains network connectivity
   useEffect(() => {

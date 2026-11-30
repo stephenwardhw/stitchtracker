@@ -3,8 +3,32 @@ import { DrawingStroke, PatternNote, PatternProject } from '../types/pattern';
 import { cropImageBufferToPngBytes, isCropActive } from './thumbnail';
 import { renderPdfPageToPngBuffer } from './pdfRender';
 
-const MARGIN_WIDTH = 232;
-const MARGIN_PAD_X = 16;
+export type PdfPageSizeOption = 'auto' | 'letter' | 'a4' | 'legal' | 'tabloid';
+export type PdfMarginWidthOption = 'narrow' | 'standard' | 'wide';
+
+export interface PdfExportOptions {
+  pageSize: PdfPageSizeOption;
+  marginWidth: PdfMarginWidthOption;
+}
+
+export const DEFAULT_PDF_EXPORT_OPTIONS: PdfExportOptions = {
+  pageSize: 'auto',
+  marginWidth: 'standard',
+};
+
+const PAGE_DIMENSIONS_PT: Record<Exclude<PdfPageSizeOption, 'auto'>, [number, number]> = {
+  letter: [612, 792],
+  a4: [595.28, 841.89],
+  legal: [612, 1008],
+  tabloid: [792, 1224],
+};
+
+const MARGIN_WIDTH_PT: Record<PdfMarginWidthOption, number> = {
+  narrow: 170,
+  standard: 232,
+  wide: 296,
+};
+
 const MARGIN_PAD_TOP = 28;
 const MARGIN_PAD_BOTTOM = 24;
 
@@ -148,6 +172,8 @@ interface MarginRenderContext {
   fontRegular: PDFFont;
   fontBold: PDFFont;
   project: PatternProject;
+  marginWidth: number;
+  contSize?: [number, number];
 }
 
 function drawMarginForPage(
@@ -162,7 +188,8 @@ function drawMarginForPage(
   ctx: MarginRenderContext,
   insertAfterIndex?: number
 ): number {
-  const { pdfDoc, fontRegular, fontBold, project } = ctx;
+  const { pdfDoc, fontRegular, fontBold, project, marginWidth, contSize } = ctx;
+  const marginPadX = marginWidth <= 185 ? 12 : 16;
   const marginX = originX + contentWidth;
   const pageTopY = originY + contentHeight;
 
@@ -170,7 +197,7 @@ function drawMarginForPage(
   page.drawRectangle({
     x: marginX,
     y: originY,
-    width: MARGIN_WIDTH,
+    width: marginWidth,
     height: contentHeight,
     color: rgb(0.975, 0.98, 0.985),
   });
@@ -186,7 +213,7 @@ function drawMarginForPage(
   // Margin Header
   const headerTopY = pageTopY - MARGIN_PAD_TOP;
   page.drawText(sanitizeWinAnsi('PATTERN NOTES'), {
-    x: marginX + MARGIN_PAD_X,
+    x: marginX + marginPadX,
     y: headerTopY,
     size: 8.5,
     font: fontBold,
@@ -197,11 +224,11 @@ function drawMarginForPage(
     pageNumber === 1
       ? `${project.name} · Row ${project.counters.rowCount} · St ${project.counters.stitchCount}`
       : `Page ${pageNumber} of ${totalPages}`;
-  const subLines = wrapText(subHeader, fontRegular, 8, MARGIN_WIDTH - MARGIN_PAD_X * 2);
+  const subLines = wrapText(subHeader, fontRegular, 8, marginWidth - marginPadX * 2);
   let cursorTopY = headerTopY - 12;
   for (const line of subLines.slice(0, 2)) {
     page.drawText(line, {
-      x: marginX + MARGIN_PAD_X,
+      x: marginX + marginPadX,
       y: cursorTopY,
       size: 8,
       font: fontRegular,
@@ -211,8 +238,8 @@ function drawMarginForPage(
   }
 
   page.drawLine({
-    start: { x: marginX + MARGIN_PAD_X, y: cursorTopY - 2 },
-    end: { x: marginX + MARGIN_WIDTH - MARGIN_PAD_X, y: cursorTopY - 2 },
+    start: { x: marginX + marginPadX, y: cursorTopY - 2 },
+    end: { x: marginX + marginWidth - marginPadX, y: cursorTopY - 2 },
     thickness: 0.75,
     color: rgb(0.85, 0.88, 0.91),
   });
@@ -222,7 +249,7 @@ function drawMarginForPage(
 
   if (pageNotes.length === 0) {
     page.drawText('No notes recorded for this page.', {
-      x: marginX + MARGIN_PAD_X,
+      x: marginX + marginPadX,
       y: usableTopY - 8,
       size: 8.5,
       font: fontRegular,
@@ -232,7 +259,7 @@ function drawMarginForPage(
   }
 
   const sorted = [...pageNotes].sort((a, b) => a.yPercent - b.yPercent);
-  const textMaxW = MARGIN_WIDTH - MARGIN_PAD_X * 2 - 16;
+  const textMaxW = Math.max(60, marginWidth - marginPadX * 2 - 16);
   const fontSize = 9;
   const lineH = 12;
 
@@ -263,8 +290,8 @@ function drawMarginForPage(
       continue;
     }
 
-    const cardX = marginX + MARGIN_PAD_X;
-    const cardW = MARGIN_WIDTH - MARGIN_PAD_X * 2;
+    const cardX = marginX + marginPadX;
+    const cardW = marginWidth - marginPadX * 2;
     const cardBottomY = cardTopY - cardH;
 
     // Connector tick from divider at anchorY (clamped into card span if close)
@@ -321,8 +348,8 @@ function drawMarginForPage(
   // Render overflow notes on continuation page(s) so zero data is ever lost
   let addedPages = 0;
   if (overflowNotes.length > 0) {
-    const contW = Math.max(595, contentWidth + MARGIN_WIDTH);
-    const contH = Math.max(792, contentHeight);
+    const contW = contSize ? contSize[0] : Math.max(595, contentWidth + marginWidth);
+    const contH = contSize ? contSize[1] : Math.max(792, contentHeight);
     let contPage =
       insertAfterIndex !== undefined
         ? pdfDoc.insertPage(insertAfterIndex + 1 + addedPages, [contW, contH])
@@ -391,8 +418,16 @@ function drawMarginForPage(
 
 export async function exportAnnotatedPdf(
   project: PatternProject,
-  customFileName?: string
+  customFileName?: string,
+  options?: Partial<PdfExportOptions>
 ): Promise<string> {
+  const pageSizeOption: PdfPageSizeOption = options?.pageSize ?? DEFAULT_PDF_EXPORT_OPTIONS.pageSize;
+  const marginWidthOption: PdfMarginWidthOption =
+    options?.marginWidth ?? DEFAULT_PDF_EXPORT_OPTIONS.marginWidth;
+  const marginWidthPt = MARGIN_WIDTH_PT[marginWidthOption] ?? MARGIN_WIDTH_PT.standard;
+  const fixedSheetSize =
+    pageSizeOption !== 'auto' ? PAGE_DIMENSIONS_PT[pageSizeOption] : undefined;
+
   let pdfDoc: PDFDocument;
 
   if (project.sourceType === 'pdf') {
@@ -403,7 +438,14 @@ export async function exportAnnotatedPdf(
 
     const srcPages = srcDoc.getPages();
     const totalOrigPages = srcPages.length;
-    const ctx: MarginRenderContext = { pdfDoc, fontRegular, fontBold, project };
+    const ctx: MarginRenderContext = {
+      pdfDoc,
+      fontRegular,
+      fontBold,
+      project,
+      marginWidth: marginWidthPt,
+      contSize: fixedSheetSize,
+    };
 
     // Copy original pages first, embed rotated pages upright, or rasterize cropped/straightened pages
     const allDrawings = project.cursor.drawings || [];
@@ -413,6 +455,7 @@ export async function exportAnnotatedPdf(
       const pageNotes = project.notes.filter((n) => n.pageNumber === pageNumber);
       const pageDrawings = allDrawings.filter((d) => d.pageNumber === pageNumber);
       const pageCrop = project.cursor.pageCrops?.[String(pageNumber)];
+      const rotation = ((srcPage.getRotation().angle % 360) + 360) % 360;
 
       if (isCropActive(pageCrop) && pageCrop) {
         const rendered = await renderPdfPageToPngBuffer(project.fileData, pageNumber, 1800, 3200);
@@ -423,16 +466,65 @@ export async function exportAnnotatedPdf(
         );
         const embeddedImg = await pdfDoc.embedPng(bytes);
 
+        if (fixedSheetSize) {
+          const [sheetW, sheetH] = fixedSheetSize;
+          const contentWidth = Math.max(160, sheetW - marginWidthPt);
+          const contentHeight = sheetH;
+          const pad = 18;
+          const maxImgW = Math.max(80, contentWidth - pad * 2);
+          const maxImgH = Math.max(120, contentHeight - pad * 2);
+          const fitScale = Math.min(maxImgW / Math.max(1, imgW), maxImgH / Math.max(1, imgH));
+          const drawW = imgW * fitScale;
+          const drawH = imgH * fitScale;
+          const drawX = (contentWidth - drawW) / 2;
+          const drawY = contentHeight - pad - drawH;
+
+          const outPage = pdfDoc.addPage([sheetW, sheetH]);
+          outPage.drawRectangle({
+            x: 0,
+            y: 0,
+            width: contentWidth,
+            height: contentHeight,
+            color: rgb(1, 1, 1),
+          });
+          outPage.drawImage(embeddedImg, {
+            x: drawX,
+            y: drawY,
+            width: drawW,
+            height: drawH,
+          });
+          drawStrokesOnPdfArea(outPage, drawX, drawY, drawW, drawH, pageDrawings);
+
+          const mappedNotes = pageNotes.map((n) => {
+            const noteYFromTop = pad + (n.yPercent / 100) * drawH;
+            return {
+              ...n,
+              yPercent: Math.max(2, Math.min(98, (noteYFromTop / contentHeight) * 100)),
+            };
+          });
+          drawMarginForPage(
+            outPage,
+            0,
+            0,
+            contentWidth,
+            contentHeight,
+            pageNumber,
+            totalOrigPages,
+            mappedNotes,
+            ctx
+          );
+          continue;
+        }
+
         const srcMb = srcPage.getMediaBox();
         const srcCb = srcPage.getCropBox();
         const rawW = srcCb ? srcCb.width : srcMb.width;
         const rawH = srcCb ? srcCb.height : srcMb.height;
-        const rotation = ((srcPage.getRotation().angle % 360) + 360) % 360;
         const baseVisualW = rotation === 90 || rotation === 270 ? rawH : rawW;
         const contentWidth = Math.max(400, baseVisualW);
         const contentHeight = Math.max(200, contentWidth * (imgH / Math.max(1, imgW)));
 
-        const outPage = pdfDoc.addPage([contentWidth + MARGIN_WIDTH, contentHeight]);
+        const outPage = pdfDoc.addPage([contentWidth + marginWidthPt, contentHeight]);
         outPage.drawRectangle({
           x: 0,
           y: 0,
@@ -452,7 +544,88 @@ export async function exportAnnotatedPdf(
         continue;
       }
 
-      const rotation = ((srcPage.getRotation().angle % 360) + 360) % 360;
+      if (fixedSheetSize) {
+        const [sheetW, sheetH] = fixedSheetSize;
+        const contentWidth = Math.max(160, sheetW - marginWidthPt);
+        const contentHeight = sheetH;
+        const pad = 16;
+
+        const embedded = await pdfDoc.embedPage(srcPage);
+        const { width: rawW, height: rawH } = embedded;
+        const visualW = rotation === 90 || rotation === 270 ? rawH : rawW;
+        const visualH = rotation === 90 || rotation === 270 ? rawW : rawH;
+        const fitScale = Math.min(
+          Math.max(80, contentWidth - pad * 2) / Math.max(1, visualW),
+          Math.max(120, contentHeight - pad * 2) / Math.max(1, visualH)
+        );
+        const drawW = visualW * fitScale;
+        const drawH = visualH * fitScale;
+        const drawX = (contentWidth - drawW) / 2;
+        const drawY = contentHeight - pad - drawH;
+
+        const outPage = pdfDoc.addPage([sheetW, sheetH]);
+        outPage.drawRectangle({
+          x: 0,
+          y: 0,
+          width: contentWidth,
+          height: contentHeight,
+          color: rgb(1, 1, 1),
+        });
+
+        if (rotation === 90) {
+          outPage.drawPage(embedded, {
+            x: drawX + drawW,
+            y: drawY,
+            xScale: fitScale,
+            yScale: fitScale,
+            rotate: degrees(90),
+          });
+        } else if (rotation === 180) {
+          outPage.drawPage(embedded, {
+            x: drawX + drawW,
+            y: drawY + drawH,
+            xScale: fitScale,
+            yScale: fitScale,
+            rotate: degrees(180),
+          });
+        } else if (rotation === 270) {
+          outPage.drawPage(embedded, {
+            x: drawX,
+            y: drawY + drawH,
+            xScale: fitScale,
+            yScale: fitScale,
+            rotate: degrees(270),
+          });
+        } else {
+          outPage.drawPage(embedded, {
+            x: drawX,
+            y: drawY,
+            xScale: fitScale,
+            yScale: fitScale,
+          });
+        }
+
+        drawStrokesOnPdfArea(outPage, drawX, drawY, drawW, drawH, pageDrawings);
+        const mappedNotes = pageNotes.map((n) => {
+          const noteYFromTop = pad + (n.yPercent / 100) * drawH;
+          return {
+            ...n,
+            yPercent: Math.max(2, Math.min(98, (noteYFromTop / contentHeight) * 100)),
+          };
+        });
+        drawMarginForPage(
+          outPage,
+          0,
+          0,
+          contentWidth,
+          contentHeight,
+          pageNumber,
+          totalOrigPages,
+          mappedNotes,
+          ctx
+        );
+        continue;
+      }
 
       if (rotation === 0) {
         const [copied] = await pdfDoc.copyPages(srcDoc, [i]);
@@ -464,8 +637,8 @@ export async function exportAnnotatedPdf(
         const activeW = cb ? cb.width : mb.width;
         const activeH = cb ? cb.height : mb.height;
 
-        copied.setMediaBox(activeX, activeY, activeW + MARGIN_WIDTH, activeH);
-        copied.setCropBox(activeX, activeY, activeW + MARGIN_WIDTH, activeH);
+        copied.setMediaBox(activeX, activeY, activeW + marginWidthPt, activeH);
+        copied.setCropBox(activeX, activeY, activeW + marginWidthPt, activeH);
 
         drawStrokesOnPdfArea(copied, activeX, activeY, activeW, activeH, pageDrawings);
         drawMarginForPage(copied, activeX, activeY, activeW, activeH, pageNumber, totalOrigPages, pageNotes, ctx);
@@ -476,7 +649,7 @@ export async function exportAnnotatedPdf(
         const visualW = rotation === 90 || rotation === 270 ? rawH : rawW;
         const visualH = rotation === 90 || rotation === 270 ? rawW : rawH;
 
-        const outPage = pdfDoc.addPage([visualW + MARGIN_WIDTH, visualH]);
+        const outPage = pdfDoc.addPage([visualW + marginWidthPt, visualH]);
         if (rotation === 90) {
           outPage.drawPage(embedded, { x: visualW, y: 0, rotate: degrees(90) });
         } else if (rotation === 180) {
@@ -495,7 +668,14 @@ export async function exportAnnotatedPdf(
     pdfDoc = await PDFDocument.create();
     const fontRegular = await pdfDoc.embedFont(StandardFonts.Helvetica);
     const fontBold = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
-    const ctx: MarginRenderContext = { pdfDoc, fontRegular, fontBold, project };
+    const ctx: MarginRenderContext = {
+      pdfDoc,
+      fontRegular,
+      fontBold,
+      project,
+      marginWidth: marginWidthPt,
+      contSize: fixedSheetSize,
+    };
 
     const { bytes, width: imgW, height: imgH } = await cropImageBufferToPngBytes(
       project.fileData.slice(0),
@@ -504,15 +684,39 @@ export async function exportAnnotatedPdf(
     );
     const embeddedImg = await pdfDoc.embedPng(bytes);
 
-    const targetImgWidth = 560;
-    const pad = 28;
-    const scale = targetImgWidth / imgW;
-    const scaledH = imgH * scale;
+    let contentWidth: number;
+    let contentHeight: number;
+    let imgX: number;
+    let imgY: number;
+    let drawW: number;
+    let drawH: number;
+    let pad: number;
 
-    const contentWidth = targetImgWidth + pad * 2;
-    const contentHeight = Math.max(760, scaledH + pad * 2);
+    if (fixedSheetSize) {
+      const [sheetW, sheetH] = fixedSheetSize;
+      contentWidth = Math.max(160, sheetW - marginWidthPt);
+      contentHeight = sheetH;
+      pad = 20;
+      const maxImgW = Math.max(80, contentWidth - pad * 2);
+      const maxImgH = Math.max(120, contentHeight - pad * 2);
+      const scale = Math.min(maxImgW / Math.max(1, imgW), maxImgH / Math.max(1, imgH));
+      drawW = imgW * scale;
+      drawH = imgH * scale;
+      imgX = (contentWidth - drawW) / 2;
+      imgY = contentHeight - pad - drawH;
+    } else {
+      const targetImgWidth = 560;
+      pad = 28;
+      const scale = targetImgWidth / Math.max(1, imgW);
+      drawW = targetImgWidth;
+      drawH = imgH * scale;
+      contentWidth = targetImgWidth + pad * 2;
+      contentHeight = Math.max(760, drawH + pad * 2);
+      imgX = pad;
+      imgY = contentHeight - pad - drawH;
+    }
 
-    const page = pdfDoc.addPage([contentWidth + MARGIN_WIDTH, contentHeight]);
+    const page = pdfDoc.addPage([contentWidth + marginWidthPt, contentHeight]);
     // White sheet background for pattern area
     page.drawRectangle({
       x: 0,
@@ -522,21 +726,20 @@ export async function exportAnnotatedPdf(
       color: rgb(1, 1, 1),
     });
 
-    // Draw pattern image anchored from top-left padding
-    const imgY = contentHeight - pad - scaledH;
+    // Draw pattern image anchored from top padding
     page.drawImage(embeddedImg, {
-      x: pad,
+      x: imgX,
       y: imgY,
-      width: targetImgWidth,
-      height: scaledH,
+      width: drawW,
+      height: drawH,
     });
 
     const imageDrawings = (project.cursor.drawings || []).filter((d) => d.pageNumber === 1);
-    drawStrokesOnPdfArea(page, pad, imgY, targetImgWidth, scaledH, imageDrawings);
+    drawStrokesOnPdfArea(page, imgX, imgY, drawW, drawH, imageDrawings);
 
     // Map note yPercent relative to image bounds on the page
     const mappedNotes = project.notes.map((n) => {
-      const noteYFromTopOnImg = (n.yPercent / 100) * scaledH;
+      const noteYFromTopOnImg = (n.yPercent / 100) * drawH;
       const noteYFromTopOnPage = pad + noteYFromTopOnImg;
       return {
         ...n,

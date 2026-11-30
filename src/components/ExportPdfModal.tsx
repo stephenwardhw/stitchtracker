@@ -1,5 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { FileDown, X } from 'lucide-react';
+import {
+  DEFAULT_PDF_EXPORT_OPTIONS,
+  PdfExportOptions,
+  PdfMarginWidthOption,
+  PdfPageSizeOption,
+} from '../utils/pdfExport';
 
 interface ExportPdfModalProps {
   isOpen: boolean;
@@ -8,7 +14,7 @@ interface ExportPdfModalProps {
   pageCount: number;
   isExporting: boolean;
   onClose: () => void;
-  onConfirm: (fileName: string) => Promise<void>;
+  onConfirm: (fileName: string, options: PdfExportOptions) => Promise<void>;
 }
 
 export const ExportPdfModal: React.FC<ExportPdfModalProps> = ({
@@ -21,6 +27,10 @@ export const ExportPdfModal: React.FC<ExportPdfModalProps> = ({
   onConfirm,
 }) => {
   const [fileName, setFileName] = useState(defaultFileName);
+  const [pageSize, setPageSize] = useState<PdfPageSizeOption>(DEFAULT_PDF_EXPORT_OPTIONS.pageSize);
+  const [marginWidth, setMarginWidth] = useState<PdfMarginWidthOption>(
+    DEFAULT_PDF_EXPORT_OPTIONS.marginWidth
+  );
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -51,7 +61,7 @@ export const ExportPdfModal: React.FC<ExportPdfModalProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!trimmed || isExporting) return;
-    await onConfirm(trimmed);
+    await onConfirm(trimmed, { pageSize, marginWidth });
   };
 
   return (
@@ -113,8 +123,53 @@ export const ExportPdfModal: React.FC<ExportPdfModalProps> = ({
                 .pdf
               </span>
             </div>
-            <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-              Combines the source pattern and side margin notes into a new PDF file.
+
+            <div className="mt-3.5 grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label
+                  htmlFor="export-pdf-page-size"
+                  className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Page Size
+                </label>
+                <select
+                  id="export-pdf-page-size"
+                  value={pageSize}
+                  disabled={isExporting}
+                  onChange={(e) => setPageSize(e.target.value as PdfPageSizeOption)}
+                  className="mt-1 w-full h-10 px-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#0F5C6E] dark:focus:border-sky-400 cursor-pointer disabled:opacity-50"
+                >
+                  <option value="auto">Original / Auto-fit</option>
+                  <option value="letter">US Letter (8.5 × 11 in)</option>
+                  <option value="a4">A4 (210 × 297 mm)</option>
+                  <option value="legal">US Legal (8.5 × 14 in)</option>
+                  <option value="tabloid">Tabloid (11 × 17 in)</option>
+                </select>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="export-pdf-margin-width"
+                  className="block text-xs font-medium text-slate-700 dark:text-slate-300"
+                >
+                  Notes Margin Width
+                </label>
+                <select
+                  id="export-pdf-margin-width"
+                  value={marginWidth}
+                  disabled={isExporting}
+                  onChange={(e) => setMarginWidth(e.target.value as PdfMarginWidthOption)}
+                  className="mt-1 w-full h-10 px-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-sm text-slate-900 dark:text-white focus:outline-none focus:border-[#0F5C6E] dark:focus:border-sky-400 cursor-pointer disabled:opacity-50"
+                >
+                  <option value="narrow">Narrow (2.4 in)</option>
+                  <option value="standard">Standard (3.2 in)</option>
+                  <option value="wide">Wide (4.1 in)</option>
+                </select>
+              </div>
+            </div>
+
+            <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+              Combines the pattern, freehand drawings, and side margin notes into a new PDF file.
             </p>
           </div>
 

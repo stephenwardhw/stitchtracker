@@ -2,6 +2,8 @@ export type PatternSourceType = 'pdf' | 'image';
 export type RowDirection = 'bottom-up' | 'top-down';
 export type CursorColor = 'amber' | 'sky' | 'teal' | 'rose';
 export type ExtraCounterColor = 'teal' | 'amber' | 'sky' | 'rose' | 'violet' | 'emerald';
+export type CounterSurfaceColor = ExtraCounterColor | 'slate';
+export type CounterBgOpacity = 15 | 35 | 65 | 90;
 export type TapCountDirection = 'up' | 'down';
 
 export interface ImageCropRect {
@@ -58,6 +60,7 @@ export interface ExtraCounterItem {
   count: number;
   target: number | null;
   color: ExtraCounterColor;
+  bgOpacity?: CounterBgOpacity;
   showDescription?: boolean;
   tapDirection?: TapCountDirection;
 }
@@ -66,13 +69,19 @@ export interface CounterState {
   rowCount: number;
   targetRows: number | null;
   rowTapDirection?: TapCountDirection;
+  rowColor?: CounterSurfaceColor;
+  rowBgOpacity?: CounterBgOpacity;
   stitchCount: number;
   targetStitches: number | null;
   stitchTapDirection?: TapCountDirection;
+  stitchColor?: CounterSurfaceColor;
+  stitchBgOpacity?: CounterBgOpacity;
   repeatCount: number;
   repeatLabel: string;
   repeatTarget: number | null;
   repeatTapDirection?: TapCountDirection;
+  repeatColor?: CounterSurfaceColor;
+  repeatBgOpacity?: CounterBgOpacity;
   extraCounters: ExtraCounterItem[];
 }
 
@@ -118,6 +127,7 @@ export interface AuthUser {
   displayName: string;
   role: UserRole;
   lastActivePatternId: string | null;
+  lastActiveProjectId?: string | null;
   pinnedPatternIds?: string[];
   preferences?: UserPreferences;
   createdAt?: number;
@@ -152,6 +162,46 @@ export interface CustomGridData {
   customStamps: CustomGridStampData[];
 }
 
+export interface LibraryFolder {
+  id: string;
+  name: string;
+  parentId: string | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ProjectPatternStateSnapshot {
+  currentPage: number;
+  cursor: CursorState;
+  counters: CounterState;
+  notes: PatternNote[];
+  updatedAt: number;
+}
+
+export interface KnittingProject {
+  id: string;
+  name: string;
+  patternIds: string[];
+  activePatternId: string | null;
+  pinnedPatternIds: string[];
+  patternStates: Record<string, ProjectPatternStateSnapshot>;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface CopiedPatternClip {
+  id: string;
+  sourcePatternId: string;
+  sourcePatternName: string;
+  sourcePageNumber: number;
+  mimeType: string;
+  fileData: ArrayBuffer;
+  previewUrl: string;
+  width: number;
+  height: number;
+  createdAt: number;
+}
+
 export interface PatternProject {
   id: string;
   name: string;
@@ -164,6 +214,7 @@ export interface PatternProject {
   counters: CounterState;
   notes: PatternNote[];
   thumbnailDataUrl?: string | null;
+  folderId?: string | null;
   updatedAt: number;
   isSample?: boolean;
   isPublic?: boolean;
@@ -204,12 +255,18 @@ export const DEFAULT_COUNTER_STATE: CounterState = {
   rowCount: 1,
   targetRows: 20,
   rowTapDirection: 'up',
+  rowColor: 'teal',
+  rowBgOpacity: 15,
   stitchCount: 1,
   targetStitches: 16,
   stitchTapDirection: 'up',
+  stitchColor: 'slate',
+  stitchBgOpacity: 15,
   repeatCount: 1,
   repeatLabel: 'Cable Repeat',
   repeatTarget: 8,
   repeatTapDirection: 'up',
+  repeatColor: 'slate',
+  repeatBgOpacity: 15,
   extraCounters: [],
 };

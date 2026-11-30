@@ -1,8 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Briefcase,
   Check,
+  ChevronRight,
   Crop,
+  Edit3,
+  Folder,
+  FolderInput,
   FolderOpen,
+  FolderPlus,
   Globe,
   Grid,
   ImagePlus,
@@ -10,6 +16,7 @@ import {
   LayoutGrid,
   Lock,
   LogOut,
+  MoreHorizontal,
   Pencil,
   Plus,
   Scissors,
@@ -20,7 +27,7 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
-import { AuthUser, PatternProject } from '../types/pattern';
+import { AuthUser, KnittingProject, LibraryFolder, PatternProject } from '../types/pattern';
 import { DirectoryUser, fetchUserDirectory } from '../utils/api';
 import { getFormattedBuildInfo } from '../utils/buildInfo';
 import { formatPinnedEntry, parsePinnedEntry } from '../utils/storage';
@@ -29,6 +36,7 @@ import { ConfirmModal } from './ConfirmModal';
 import { PatternThumbnail } from './PatternThumbnail';
 
 type LibraryScope = 'all' | 'mine' | 'community';
+type FolderFilter = 'all' | 'unfiled' | string;
 
 interface ProjectLibraryModalProps {
   isOpen: boolean;
@@ -36,9 +44,11 @@ interface ProjectLibraryModalProps {
   projects: PatternProject[];
   activeProjectId: string;
   pinnedPatternIds: string[];
+  folders: LibraryFolder[];
+  activeKnittingProject?: KnittingProject | null;
   onClose: () => void;
   onSelectProject: (id: string) => void;
-  onUploadFile: (file: File) => Promise<void>;
+  onUploadFile: (file: File, folderId?: string | null) => Promise<void>;
   onOpenGridBuilder: () => void;
   onEditGridPattern: (id: string) => Promise<void>;
   onOpenCropForProject: (id: string, mode: 'display' | 'thumbnail' | 'capture') => Promise<void>;
@@ -49,6 +59,11 @@ interface ProjectLibraryModalProps {
   onUpdateThumbnail: (id: string, thumbnailDataUrl: string | null) => Promise<void>;
   onTogglePinPattern: (id: string) => void;
   onSetPinnedPatterns: (ids: string[]) => void;
+  onCreateFolder: (name: string, parentId: string | null) => Promise<void>;
+  onRenameFolder: (folderId: string, name: string) => Promise<void>;
+  onDeleteFolder: (folderId: string) => Promise<void>;
+  onMovePatternToFolder: (patternId: string, folderId: string | null) => Promise<void>;
+  onTogglePatternInKnittingProject?: (patternId: string) => Promise<void>;
   onOpenAccount: () => void;
   onOpenAdmin: () => void;
   onLogout: () => Promise<void>;
@@ -60,6 +75,8 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
   projects,
   activeProjectId,
   pinnedPatternIds,
+  folders,
+  activeKnittingProject = null,
   onClose,
   onSelectProject,
   onUploadFile,
@@ -73,6 +90,11 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
   onUpdateThumbnail,
   onTogglePinPattern,
   onSetPinnedPatterns,
+  onCreateFolder,
+  onRenameFolder,
+  onDeleteFolder,
+  onMovePatternToFolder,
+  onTogglePatternInKnittingProject,
   onOpenAccount,
   onOpenAdmin,
   onLogout,
@@ -82,6 +104,17 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
   const thumbInputRef = useRef<HTMLInputElement>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [libraryScope, setLibraryScope] = useState<LibraryScope>('all');
+  const [folderFilter, setFolderFilter] = useState<FolderFilter>('all');
+  const [isCreatingFolder, setIsCreatingFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [isSavingFolder, setIsSavingFolder] = useState(false);
+  const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
+  const [folderRenameDraft, setFolderRenameDraft] = useState('');
+  const [pendingDeleteFolder, setPendingDeleteFolder] = useState<LibraryFolder | null>(null);
+  const [isDeletingFolder, setIsDeletingFolder] = useState(false);
+  const [movingFolderPatternId, setMovingFolderPatternId] = useState<string | null>(null);
+  const [openMobileActionsId, setOpenMobileActionsId] = useState<string | null>(null);
+
   const [togglingPublicId, setTogglingPublicId] = useState<string | null>(null);
   const [loadingEditGridId, setLoadingEditGridId] = useState<string | null>(null);
   const [thumbTargetId, setThumbTargetId] = useState<string | null>(null);
@@ -108,10 +141,82 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
+    setOpenMobileActionsId(null);
     fetchUserDirectory()
       .then((users) => setDirectoryUsers(users))
       .catch(() => {});
   }, [isOpen]);
+
+  useEffect(() => {
+    if (folderFilter !== 'all' && folderFilter !== 'unfiled') {
+      if (!folders.some((f) => f.id === folderFilter)) {
+        setFolderFilter('all');
+      }
+    }
+  }, [folders, folderFilter]);
+
+  const folderMap = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
+
+  const flattenedFolders = useMemo(() => {
+    const out: Array<{ folder: LibraryFolder; depth: number; label: string }> = [];
+    const byParent = new Map<string | null, LibraryFolder[]>();
+    for (const f of folders) {
+      const key = f.parentId && folderMap.has(f.parentId) ? f.parentId : null;
+      const list = byParent.get(key) ?? [];
+      list.push(f);
+      byParent.set(key, list);
+    }
+    const walk = (parentId: string | null, depth: number, visited: Set<string>) => {
+      const children = (byParent.get(parentId) ?? []).sort((a, b) =>
+        a.name.localeCompare(b.name)
+      );
+      for (const f of children) {
+        if (visited.has(f.id)) continue;
+        visited.add(f.id);
+        const prefix = depth > 0 ? `${'  '.repeat(depth)}└ ` : '';
+        out.push({ folder: f, depth, label: `${prefix}${f.name}` });
+        walk(f.id, depth + 1, visited);
+      }
+    };
+    walk(null, 0, new Set());
+    return out;
+  }, [folders, folderMap]);
+
+  const activeFolderObj =
+    folderFilter !== 'all' && folderFilter !== 'unfiled' ? folderMap.get(folderFilter) || null : null;
+
+  const breadcrumbFolders = useMemo(() => {
+    const trail: LibraryFolder[] = [];
+    let curr = activeFolderObj;
+    const seen = new Set<string>();
+    while (curr && !seen.has(curr.id)) {
+      seen.add(curr.id);
+      trail.unshift(curr);
+      curr = curr.parentId ? folderMap.get(curr.parentId) || null : null;
+    }
+    return trail;
+  }, [activeFolderObj, folderMap]);
+
+  const childFolders = useMemo(() => {
+    if (folderFilter === 'unfiled') return [];
+    const targetParent = folderFilter === 'all' ? null : folderFilter;
+    return folders
+      .filter((f) => (f.parentId && folderMap.has(f.parentId) ? f.parentId : null) === targetParent)
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [folders, folderFilter, folderMap]);
+
+  const folderPatternCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    let unfiled = 0;
+    for (const p of projects) {
+      if (!p.folderId || !folderMap.has(p.folderId)) {
+        unfiled++;
+      } else {
+        counts.set(p.folderId, (counts.get(p.folderId) ?? 0) + 1);
+      }
+    }
+    return { counts, unfiled };
+  }, [projects, folderMap]);
 
   const countsByScope = useMemo(() => {
     let mine = 0;
@@ -129,15 +234,33 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
       const isOwner = p.isOwner !== false;
       if (libraryScope === 'mine' && !isOwner) return false;
       if (libraryScope === 'community' && isOwner) return false;
-      if (!q) return true;
+
+      if (!q) {
+        if (folderFilter === 'unfiled') {
+          if (p.folderId && folderMap.has(p.folderId)) return false;
+        } else if (folderFilter !== 'all') {
+          if (p.folderId !== folderFilter) return false;
+        }
+        return true;
+      }
 
       const nameMatch = p.name.toLowerCase().includes(q);
       const ownerUname = (p.ownerUsername || currentUser.username).toLowerCase();
       const ownerDname = (p.ownerDisplayName || currentUser.displayName || '').toLowerCase();
       const userMatch = ownerUname.includes(q) || ownerDname.includes(q);
-      return nameMatch || userMatch;
+      const folderNameMatch =
+        p.folderId && folderMap.get(p.folderId)?.name.toLowerCase().includes(q);
+      return nameMatch || userMatch || Boolean(folderNameMatch);
     });
-  }, [projects, searchQuery, libraryScope, currentUser.username, currentUser.displayName]);
+  }, [
+    projects,
+    searchQuery,
+    libraryScope,
+    folderFilter,
+    folderMap,
+    currentUser.username,
+    currentUser.displayName,
+  ]);
 
   if (!isOpen) return null;
 
@@ -147,13 +270,34 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
     setUploadError(null);
     setIsUploading(true);
     try {
-      await onUploadFile(file);
+      const targetFolderId =
+        folderFilter !== 'all' && folderFilter !== 'unfiled' ? folderFilter : null;
+      await onUploadFile(file, targetFolderId);
       onClose();
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : 'Unable to load file.');
     } finally {
       setIsUploading(false);
       e.target.value = '';
+    }
+  };
+
+  const handleCreateFolderSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newFolderName.trim();
+    if (!trimmed) return;
+    setUploadError(null);
+    setIsSavingFolder(true);
+    try {
+      const parentId =
+        folderFilter !== 'all' && folderFilter !== 'unfiled' ? folderFilter : null;
+      await onCreateFolder(trimmed, parentId);
+      setNewFolderName('');
+      setIsCreatingFolder(false);
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Unable to create folder.');
+    } finally {
+      setIsSavingFolder(false);
     }
   };
 
@@ -379,6 +523,176 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
                 </div>
               )}
             </div>
+
+            {/* Nested Folder Organization & Breadcrumb Strip */}
+            <div className="pt-1 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setFolderFilter('all')}
+                    className={`px-2 py-1 rounded-md font-medium cursor-pointer transition-colors ${
+                      folderFilter === 'all'
+                        ? 'bg-[#0F5C6E] text-white'
+                        : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-[#0F5C6E]'
+                    }`}
+                  >
+                    All Folders
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFolderFilter('unfiled')}
+                    className={`px-2 py-1 rounded-md font-medium cursor-pointer transition-colors ${
+                      folderFilter === 'unfiled'
+                        ? 'bg-[#0F5C6E] text-white'
+                        : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-[#0F5C6E]'
+                    }`}
+                  >
+                    Unfiled ({folderPatternCounts.unfiled})
+                  </button>
+
+                  {breadcrumbFolders.map((crumb) => (
+                    <React.Fragment key={crumb.id}>
+                      <ChevronRight className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                      <button
+                        type="button"
+                        onClick={() => setFolderFilter(crumb.id)}
+                        className={`px-2 py-1 rounded-md font-medium cursor-pointer inline-flex items-center gap-1 ${
+                          folderFilter === crumb.id
+                            ? 'bg-[#0F5C6E] text-white'
+                            : 'bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                        }`}
+                      >
+                        <Folder className="w-3 h-3" aria-hidden="true" />
+                        <span>{crumb.name}</span>
+                      </button>
+                    </React.Fragment>
+                  ))}
+                </div>
+
+                {folderFilter !== 'unfiled' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsCreatingFolder((v) => !v);
+                      setNewFolderName('');
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-[#0F5C6E] dark:text-sky-300 hover:border-[#0F5C6E] cursor-pointer"
+                  >
+                    <FolderPlus className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>{activeFolderObj ? 'New Subfolder' : 'New Folder'}</span>
+                  </button>
+                )}
+              </div>
+
+              {isCreatingFolder && (
+                <form onSubmit={handleCreateFolderSubmit} className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    autoFocus
+                    value={newFolderName}
+                    onChange={(e) => setNewFolderName(e.target.value)}
+                    placeholder={
+                      activeFolderObj
+                        ? `Subfolder inside "${activeFolderObj.name}"...`
+                        : 'New folder name (e.g. Sweaters, Cables)...'
+                    }
+                    className="flex-1 h-8 px-2.5 text-xs rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#0F5C6E]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={isSavingFolder || !newFolderName.trim()}
+                    className="h-8 px-3 rounded-lg bg-[#0F5C6E] text-white text-xs font-semibold cursor-pointer disabled:opacity-40"
+                  >
+                    {isSavingFolder ? 'Adding...' : 'Add'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsCreatingFolder(false)}
+                    className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </form>
+              )}
+
+              {childFolders.length > 0 && !searchQuery.trim() && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {childFolders.map((folder) => {
+                    const directCount = folderPatternCounts.counts.get(folder.id) ?? 0;
+                    if (renamingFolderId === folder.id) {
+                      return (
+                        <form
+                          key={folder.id}
+                          onSubmit={async (e) => {
+                            e.preventDefault();
+                            if (folderRenameDraft.trim()) {
+                              await onRenameFolder(folder.id, folderRenameDraft.trim());
+                            }
+                            setRenamingFolderId(null);
+                          }}
+                          className="inline-flex items-center gap-1"
+                        >
+                          <input
+                            type="text"
+                            autoFocus
+                            value={folderRenameDraft}
+                            onChange={(e) => setFolderRenameDraft(e.target.value)}
+                            className="w-32 h-7 px-2 text-xs rounded-md border border-[#0F5C6E] bg-white dark:bg-slate-800 text-slate-900 dark:text-white"
+                          />
+                          <button
+                            type="submit"
+                            className="h-7 px-2 rounded-md bg-[#0F5C6E] text-white text-[11px] font-semibold cursor-pointer"
+                          >
+                            Save
+                          </button>
+                        </form>
+                      );
+                    }
+                    return (
+                      <div
+                        key={folder.id}
+                        className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 overflow-hidden"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setFolderFilter(folder.id)}
+                          className="px-2.5 py-1 inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer"
+                        >
+                          <Folder className="w-3.5 h-3.5 text-amber-500 shrink-0" aria-hidden="true" />
+                          <span>{folder.name}</span>
+                          <span className="text-[10px] font-mono-tabular text-slate-400">
+                            ({directCount})
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRenamingFolderId(folder.id);
+                            setFolderRenameDraft(folder.name);
+                          }}
+                          aria-label={`Rename folder ${folder.name}`}
+                          className="px-1.5 py-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                        >
+                          <Edit3 className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmError(null);
+                            setPendingDeleteFolder(folder);
+                          }}
+                          aria-label={`Delete folder ${folder.name}`}
+                          className="px-1.5 py-1 text-slate-400 hover:text-red-600 cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
           {uploadError && <p className="text-xs text-red-600 dark:text-red-400">{uploadError}</p>}
         </div>
@@ -387,17 +701,18 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
           {filteredProjects.length === 0 && (
             <div className="px-6 py-10 text-center space-y-2">
               <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
-                No matching patterns found
+                {activeFolderObj ? `No patterns directly inside "${activeFolderObj.name}"` : 'No matching patterns found'}
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Try searching a different pattern title, username, or switch the filter above.
+                Move a pattern into this folder using its folder selector, or switch folders above.
               </p>
-              {(searchQuery || libraryScope !== 'all') && (
+              {(searchQuery || libraryScope !== 'all' || folderFilter !== 'all') && (
                 <button
                   type="button"
                   onClick={() => {
                     setSearchQuery('');
                     setLibraryScope('all');
+                    setFolderFilter('all');
                   }}
                   className="mt-2 inline-flex items-center px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-[#0F5C6E] dark:text-sky-400 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                 >
@@ -530,276 +845,516 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
                     </div>
 
                     {editingId !== p.id && (
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => onTogglePinPattern(p.id)}
-                          aria-pressed={isPinned}
-                          title={
-                            isPinned
-                              ? `Remove ${p.name} from the top Quick-Switch Bar`
-                              : `Add ${p.name} to the top Quick-Switch Bar`
-                          }
-                          className={`min-h-[32px] px-2.5 inline-flex items-center gap-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
-                            isPinned
-                              ? 'border-[#0F5C6E]/45 bg-[#0F5C6E]/10 text-[#0F5C6E] dark:border-sky-400/45 dark:bg-sky-400/15 dark:text-sky-300 font-semibold'
-                              : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                          }`}
-                        >
-                          {isPinned ? (
-                            <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                          ) : (
-                            <LayoutGrid className="w-3.5 h-3.5" aria-hidden="true" />
-                          )}
-                          <span>{isPinned ? 'In Toolbar' : 'Add to Toolbar'}</span>
-                        </button>
-
-                        {(p.sourceType === 'image' || p.sourceType === 'pdf') && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                setUploadError(null);
-                                try {
-                                  await onOpenCropForProject(p.id, 'display');
-                                } catch (err) {
-                                  setUploadError(
-                                    err instanceof Error ? err.message : 'Unable to open crop editor.'
-                                  );
-                                }
-                              }}
-                              className="min-h-[32px] px-2 inline-flex items-center gap-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
-                            >
-                              <Crop className="w-3.5 h-3.5" aria-hidden="true" />
-                              <span>
-                                {p.sourceType === 'pdf'
-                                  ? p.cursor.pageCrops && Object.keys(p.cursor.pageCrops).length > 0
-                                    ? 'Edit Page Crops'
-                                    : 'Crop Pages'
-                                  : p.cursor.imageCrop
-                                  ? 'Edit Crop'
-                                  : 'Crop Borders'}
-                              </span>
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                setUploadError(null);
-                                try {
-                                  await onOpenCropForProject(p.id, 'capture');
-                                } catch (err) {
-                                  setUploadError(
-                                    err instanceof Error ? err.message : 'Unable to open capture editor.'
-                                  );
-                                }
-                              }}
-                              title="Capture a region from this pattern as a new pattern entry"
-                              className="min-h-[32px] px-2 inline-flex items-center gap-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
-                            >
-                              <Scissors className="w-3.5 h-3.5" aria-hidden="true" />
-                              <span>Capture Clip</span>
-                            </button>
-
-                            {p.sourceType === 'pdf' && (
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  setUploadError(null);
-                                  try {
-                                    await onOpenCropForProject(p.id, 'thumbnail');
-                                  } catch (err) {
-                                    setUploadError(
-                                      err instanceof Error
-                                        ? err.message
-                                        : 'Unable to open page thumbnail selector.'
-                                    );
-                                  }
-                                }}
-                                title="Select and pin a thumbnail for a specific page of this PDF"
-                                className="min-h-[32px] px-2 inline-flex items-center gap-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
-                              >
-                                <Crop className="w-3.5 h-3.5" aria-hidden="true" />
-                                <span>Thumb from Page</span>
-                              </button>
-                            )}
-                          </>
-                        )}
-
-                        {pinnedPagesForPattern.map((pageNum) => (
+                      <div className="space-y-2">
+                        {/* Primary Row (visible across all sizes): Toolbar pin, Project inclusion, Folder picker & Mobile Actions menu */}
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <button
-                            key={`${p.id}-p-${pageNum}`}
                             type="button"
-                            onClick={() => onTogglePinPattern(formatPinnedEntry(p.id, pageNum))}
-                            title={`Unpin Page ${pageNum} from Quick-Switch Bar`}
-                            className="min-h-[30px] px-2 inline-flex items-center gap-1 rounded-lg border border-[#0F5C6E]/35 bg-[#0F5C6E]/8 text-[#0F5C6E] dark:border-sky-400/35 dark:bg-sky-400/12 dark:text-sky-300 text-[11px] font-mono-tabular font-semibold cursor-pointer hover:bg-red-50 hover:text-red-600 hover:border-red-300 dark:hover:bg-red-950/40 dark:hover:text-red-400"
+                            onClick={() => onTogglePinPattern(p.id)}
+                            aria-pressed={isPinned}
+                            title={
+                              isPinned
+                                ? `Remove ${p.name} from the Quick-Switch Bar`
+                                : `Add ${p.name} to the Quick-Switch Bar`
+                            }
+                            className={`min-h-[32px] px-2.5 inline-flex items-center gap-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                              isPinned
+                                ? 'border-[#0F5C6E]/45 bg-[#0F5C6E]/10 text-[#0F5C6E] dark:border-sky-400/45 dark:bg-sky-400/15 dark:text-sky-300 font-semibold'
+                                : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                            }`}
                           >
-                            <span>P{pageNum}</span>
-                            <X className="w-3 h-3" aria-hidden="true" />
+                            {isPinned ? (
+                              <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                            ) : (
+                              <LayoutGrid className="w-3.5 h-3.5" aria-hidden="true" />
+                            )}
+                            <span>{isPinned ? 'In Toolbar' : 'Add to Bar'}</span>
                           </button>
-                        ))}
 
-                        {isOwner && (
-                          <>
+                          {activeKnittingProject && onTogglePatternInKnittingProject && (
                             <button
                               type="button"
-                              disabled={isTogglingPublic}
-                              onClick={async () => {
-                                setUploadError(null);
-                                setTogglingPublicId(p.id);
-                                try {
-                                  await onTogglePublic(p.id, !isPublic);
-                                } catch (err) {
-                                  setUploadError(
-                                    err instanceof Error
-                                      ? err.message
-                                      : 'Could not update pattern visibility.'
-                                  );
-                                } finally {
-                                  setTogglingPublicId(null);
-                                }
-                              }}
-                              aria-pressed={isPublic}
+                              onClick={() => void onTogglePatternInKnittingProject(p.id)}
+                              aria-pressed={activeKnittingProject.patternIds.includes(p.id)}
                               title={
-                                isPublic
-                                  ? 'Public — visible to all signed-in users. Click to make Private.'
-                                  : 'Private — visible only to you and invited users. Click to make Public.'
+                                activeKnittingProject.patternIds.includes(p.id)
+                                  ? `Included in "${activeKnittingProject.name}"`
+                                  : `Add to "${activeKnittingProject.name}"`
                               }
-                              className={`min-h-[32px] px-2.5 inline-flex items-center gap-1 rounded-lg border text-xs font-medium cursor-pointer disabled:opacity-50 ${
-                                isPublic
-                                  ? 'border-emerald-600/35 bg-emerald-50 text-emerald-800 dark:border-emerald-400/35 dark:bg-emerald-950/50 dark:text-emerald-300'
+                              className={`min-h-[32px] px-2 inline-flex items-center gap-1 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                                activeKnittingProject.patternIds.includes(p.id)
+                                  ? 'border-amber-500/40 bg-amber-50 text-amber-800 dark:border-amber-400/40 dark:bg-amber-950/40 dark:text-amber-300 font-semibold'
                                   : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                               }`}
                             >
-                              {isPublic ? (
-                                <Globe className="w-3.5 h-3.5" aria-hidden="true" />
-                              ) : (
-                                <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-                              )}
-                              <span>{isTogglingPublic ? 'Saving...' : isPublic ? 'Public' : 'Private'}</span>
+                              <Briefcase className="w-3 h-3" aria-hidden="true" />
+                              <span>
+                                {activeKnittingProject.patternIds.includes(p.id)
+                                  ? 'In Project'
+                                  : '+ Project'}
+                              </span>
                             </button>
+                          )}
 
-                            {p.hasGridData && (
-                              <button
-                                type="button"
-                                disabled={isLoadingEditGrid}
-                                onClick={async () => {
+                          {flattenedFolders.length > 0 && (
+                            <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 h-8 text-xs">
+                              <FolderInput className="w-3.5 h-3.5 text-slate-400 shrink-0" aria-hidden="true" />
+                              <select
+                                aria-label={`Folder for ${p.name}`}
+                                disabled={movingFolderPatternId === p.id}
+                                value={p.folderId && folderMap.has(p.folderId) ? p.folderId : ''}
+                                onChange={async (e) => {
+                                  const nextFolder = e.target.value || null;
+                                  setMovingFolderPatternId(p.id);
                                   setUploadError(null);
-                                  setLoadingEditGridId(p.id);
                                   try {
-                                    await onEditGridPattern(p.id);
+                                    await onMovePatternToFolder(p.id, nextFolder);
                                   } catch (err) {
                                     setUploadError(
-                                      err instanceof Error
-                                        ? err.message
-                                        : 'Unable to open custom grid editor.'
+                                      err instanceof Error ? err.message : 'Unable to move pattern.'
                                     );
                                   } finally {
-                                    setLoadingEditGridId(null);
+                                    setMovingFolderPatternId(null);
                                   }
                                 }}
-                                className="min-h-[32px] px-2.5 inline-flex items-center gap-1 rounded-lg border border-[#0F5C6E]/30 bg-white dark:bg-slate-800 text-[#0F5C6E] dark:text-sky-300 hover:bg-[#0F5C6E]/8 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                                className="bg-transparent text-xs text-slate-700 dark:text-slate-200 focus:outline-none max-w-[115px] cursor-pointer"
                               >
-                                <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
-                                <span>{isLoadingEditGrid ? 'Opening...' : 'Edit Grid'}</span>
-                              </button>
-                            )}
+                                <option value="">Unfiled</option>
+                                {flattenedFolders.map(({ folder, label }) => (
+                                  <option key={folder.id} value={folder.id}>
+                                    {label}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
 
-                            {p.sourceType === 'image' && (
+                          {/* Small-screen condensed Actions dropdown */}
+                          <div className="sm:hidden relative ml-auto">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setOpenMobileActionsId((curr) => (curr === p.id ? null : p.id))
+                              }
+                              aria-expanded={openMobileActionsId === p.id}
+                              aria-haspopup="menu"
+                              className="min-h-[32px] px-2.5 inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
+                            >
+                              <MoreHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Actions</span>
+                            </button>
+
+                            {openMobileActionsId === p.id && (
+                              <div
+                                role="menu"
+                                aria-label={`Actions for ${p.name}`}
+                                className="absolute right-0 top-full mt-1 w-48 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl py-1 z-40"
+                              >
+                                {(p.sourceType === 'image' || p.sourceType === 'pdf') && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={async () => {
+                                        setOpenMobileActionsId(null);
+                                        setUploadError(null);
+                                        try {
+                                          await onOpenCropForProject(p.id, 'display');
+                                        } catch (err) {
+                                          setUploadError(
+                                            err instanceof Error ? err.message : 'Unable to open crop editor.'
+                                          );
+                                        }
+                                      }}
+                                      className="w-full px-3 py-2 text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                                    >
+                                      <Crop className="w-3.5 h-3.5" />
+                                      <span>{p.sourceType === 'pdf' ? 'Crop Pages' : 'Crop Borders'}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={async () => {
+                                        setOpenMobileActionsId(null);
+                                        setUploadError(null);
+                                        try {
+                                          await onOpenCropForProject(p.id, 'capture');
+                                        } catch (err) {
+                                          setUploadError(
+                                            err instanceof Error ? err.message : 'Unable to open capture editor.'
+                                          );
+                                        }
+                                      }}
+                                      className="w-full px-3 py-2 text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                                    >
+                                      <Scissors className="w-3.5 h-3.5" />
+                                      <span>Capture / Copy Clip</span>
+                                    </button>
+                                    {p.sourceType === 'pdf' && (
+                                      <button
+                                        type="button"
+                                        role="menuitem"
+                                        onClick={async () => {
+                                          setOpenMobileActionsId(null);
+                                          setUploadError(null);
+                                          try {
+                                            await onOpenCropForProject(p.id, 'thumbnail');
+                                          } catch (err) {
+                                            setUploadError(
+                                              err instanceof Error ? err.message : 'Unable to open thumbnail selector.'
+                                            );
+                                          }
+                                        }}
+                                        className="w-full px-3 py-2 text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                                      >
+                                        <Crop className="w-3.5 h-3.5" />
+                                        <span>Thumb from Page</span>
+                                      </button>
+                                    )}
+                                  </>
+                                )}
+                                {isOwner && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={async () => {
+                                        setOpenMobileActionsId(null);
+                                        setTogglingPublicId(p.id);
+                                        try {
+                                          await onTogglePublic(p.id, !isPublic);
+                                        } finally {
+                                          setTogglingPublicId(null);
+                                        }
+                                      }}
+                                      className="w-full px-3 py-2 text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                                    >
+                                      {isPublic ? <Globe className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                                      <span>{isPublic ? 'Make Private' : 'Make Public'}</span>
+                                    </button>
+                                    {p.hasGridData && (
+                                      <button
+                                        type="button"
+                                        role="menuitem"
+                                        onClick={() => {
+                                          setOpenMobileActionsId(null);
+                                          void onEditGridPattern(p.id);
+                                        }}
+                                        className="w-full px-3 py-2 text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                                      >
+                                        <Pencil className="w-3.5 h-3.5" />
+                                        <span>Edit Grid</span>
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        setOpenMobileActionsId(null);
+                                        triggerThumbnailUpload(p.id);
+                                      }}
+                                      className="w-full px-3 py-2 text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                                    >
+                                      <ImagePlus className="w-3.5 h-3.5" />
+                                      <span>{p.thumbnailDataUrl ? 'Upload Thumb' : 'Set Thumb'}</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        setOpenMobileActionsId(null);
+                                        setSharingId((curr) => (curr === p.id ? null : p.id));
+                                        setShareError(null);
+                                      }}
+                                      className="w-full px-3 py-2 text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                                    >
+                                      <Share2 className="w-3.5 h-3.5" />
+                                      <span>Share Pattern</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      role="menuitem"
+                                      onClick={() => {
+                                        setOpenMobileActionsId(null);
+                                        setEditingId(p.id);
+                                        setNameDraft(p.name);
+                                      }}
+                                      className="w-full px-3 py-2 text-left text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 cursor-pointer"
+                                    >
+                                      <Edit3 className="w-3.5 h-3.5" />
+                                      <span>Rename</span>
+                                    </button>
+                                  </>
+                                )}
+                                {projects.length > 1 && (isOwner || isExplicitlySharedWithMe) && (
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => {
+                                      setOpenMobileActionsId(null);
+                                      setConfirmError(null);
+                                      setPendingDeleteProject(p);
+                                    }}
+                                    className="w-full px-3 py-2 text-left text-xs font-semibold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 flex items-center gap-2 cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>{isOwner ? 'Delete' : 'Leave Pattern'}</span>
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Desktop/Tablet full inline actions row */}
+                        <div className="hidden sm:flex flex-wrap items-center gap-1.5">
+                          {(p.sourceType === 'image' || p.sourceType === 'pdf') && (
+                            <>
                               <button
                                 type="button"
                                 onClick={async () => {
                                   setUploadError(null);
                                   try {
-                                    await onOpenCropForProject(p.id, 'thumbnail');
+                                    await onOpenCropForProject(p.id, 'display');
                                   } catch (err) {
                                     setUploadError(
-                                      err instanceof Error
-                                        ? err.message
-                                        : 'Unable to open thumbnail selector.'
+                                      err instanceof Error ? err.message : 'Unable to open crop editor.'
                                     );
                                   }
                                 }}
                                 className="min-h-[32px] px-2 inline-flex items-center gap-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
                               >
                                 <Crop className="w-3.5 h-3.5" aria-hidden="true" />
-                                <span>Thumb from Image</span>
+                                <span>
+                                  {p.sourceType === 'pdf'
+                                    ? p.cursor.pageCrops && Object.keys(p.cursor.pageCrops).length > 0
+                                      ? 'Edit Page Crops'
+                                      : 'Crop Pages'
+                                    : p.cursor.imageCrop
+                                    ? 'Edit Crop'
+                                    : 'Crop Borders'}
+                                </span>
                               </button>
-                            )}
 
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  setUploadError(null);
+                                  try {
+                                    await onOpenCropForProject(p.id, 'capture');
+                                  } catch (err) {
+                                    setUploadError(
+                                      err instanceof Error ? err.message : 'Unable to open capture editor.'
+                                    );
+                                  }
+                                }}
+                                title="Capture or copy a region from this pattern"
+                                className="min-h-[32px] px-2 inline-flex items-center gap-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+                              >
+                                <Scissors className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>Capture Clip</span>
+                              </button>
+
+                              {p.sourceType === 'pdf' && (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    setUploadError(null);
+                                    try {
+                                      await onOpenCropForProject(p.id, 'thumbnail');
+                                    } catch (err) {
+                                      setUploadError(
+                                        err instanceof Error
+                                          ? err.message
+                                          : 'Unable to open page thumbnail selector.'
+                                      );
+                                    }
+                                  }}
+                                  title="Select and pin a thumbnail for a specific page of this PDF"
+                                  className="min-h-[32px] px-2 inline-flex items-center gap-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+                                >
+                                  <Crop className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>Thumb from Page</span>
+                                </button>
+                              )}
+                            </>
+                          )}
+
+                          {pinnedPagesForPattern.map((pageNum) => (
                             <button
+                              key={`${p.id}-p-${pageNum}`}
                               type="button"
-                              disabled={isUploadingThumb}
-                              onClick={() => triggerThumbnailUpload(p.id)}
-                              className="min-h-[32px] px-2 inline-flex items-center gap-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+                              onClick={() => onTogglePinPattern(formatPinnedEntry(p.id, pageNum))}
+                              title={`Unpin Page ${pageNum} from Quick-Switch Bar`}
+                              className="min-h-[30px] px-2 inline-flex items-center gap-1 rounded-lg border border-[#0F5C6E]/35 bg-[#0F5C6E]/8 text-[#0F5C6E] dark:border-sky-400/35 dark:bg-sky-400/12 dark:text-sky-300 text-[11px] font-mono-tabular font-semibold cursor-pointer hover:bg-red-50 hover:text-red-600 hover:border-red-300 dark:hover:bg-red-950/40 dark:hover:text-red-400"
                             >
-                              <ImagePlus className="w-3.5 h-3.5" aria-hidden="true" />
-                              <span>
-                                {isUploadingThumb
-                                  ? 'Saving...'
-                                  : p.thumbnailDataUrl
-                                  ? 'Upload Thumb'
-                                  : 'Set Thumb'}
-                              </span>
+                              <span>P{pageNum}</span>
+                              <X className="w-3 h-3" aria-hidden="true" />
                             </button>
+                          ))}
 
-                            {p.thumbnailDataUrl && (
+                          {isOwner && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={isTogglingPublic}
+                                onClick={async () => {
+                                  setUploadError(null);
+                                  setTogglingPublicId(p.id);
+                                  try {
+                                    await onTogglePublic(p.id, !isPublic);
+                                  } catch (err) {
+                                    setUploadError(
+                                      err instanceof Error
+                                        ? err.message
+                                        : 'Could not update pattern visibility.'
+                                    );
+                                  } finally {
+                                    setTogglingPublicId(null);
+                                  }
+                                }}
+                                aria-pressed={isPublic}
+                                title={
+                                  isPublic
+                                    ? 'Public — visible to all signed-in users. Click to make Private.'
+                                    : 'Private — visible only to you and invited users. Click to make Public.'
+                                }
+                                className={`min-h-[32px] px-2.5 inline-flex items-center gap-1 rounded-lg border text-xs font-medium cursor-pointer disabled:opacity-50 ${
+                                  isPublic
+                                    ? 'border-emerald-600/35 bg-emerald-50 text-emerald-800 dark:border-emerald-400/35 dark:bg-emerald-950/50 dark:text-emerald-300'
+                                    : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                                }`}
+                              >
+                                {isPublic ? (
+                                  <Globe className="w-3.5 h-3.5" aria-hidden="true" />
+                                ) : (
+                                  <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                                )}
+                                <span>{isTogglingPublic ? 'Saving...' : isPublic ? 'Public' : 'Private'}</span>
+                              </button>
+
+                              {p.hasGridData && (
+                                <button
+                                  type="button"
+                                  disabled={isLoadingEditGrid}
+                                  onClick={async () => {
+                                    setUploadError(null);
+                                    setLoadingEditGridId(p.id);
+                                    try {
+                                      await onEditGridPattern(p.id);
+                                    } catch (err) {
+                                      setUploadError(
+                                        err instanceof Error
+                                          ? err.message
+                                          : 'Unable to open custom grid editor.'
+                                      );
+                                    } finally {
+                                      setLoadingEditGridId(null);
+                                    }
+                                  }}
+                                  className="min-h-[32px] px-2.5 inline-flex items-center gap-1 rounded-lg border border-[#0F5C6E]/30 bg-white dark:bg-slate-800 text-[#0F5C6E] dark:text-sky-300 hover:bg-[#0F5C6E]/8 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>{isLoadingEditGrid ? 'Opening...' : 'Edit Grid'}</span>
+                                </button>
+                              )}
+
+                              {p.sourceType === 'image' && (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    setUploadError(null);
+                                    try {
+                                      await onOpenCropForProject(p.id, 'thumbnail');
+                                    } catch (err) {
+                                      setUploadError(
+                                        err instanceof Error
+                                          ? err.message
+                                          : 'Unable to open thumbnail selector.'
+                                      );
+                                    }
+                                  }}
+                                  className="min-h-[32px] px-2 inline-flex items-center gap-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+                                >
+                                  <Crop className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>Thumb from Image</span>
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                disabled={isUploadingThumb}
+                                onClick={() => triggerThumbnailUpload(p.id)}
+                                className="min-h-[32px] px-2 inline-flex items-center gap-1 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+                              >
+                                <ImagePlus className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>
+                                  {isUploadingThumb
+                                    ? 'Saving...'
+                                    : p.thumbnailDataUrl
+                                    ? 'Upload Thumb'
+                                    : 'Set Thumb'}
+                                </span>
+                              </button>
+
+                              {p.thumbnailDataUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setConfirmError(null);
+                                    setPendingDeleteThumbProject(p);
+                                  }}
+                                  aria-label={`Remove thumbnail for ${p.name}`}
+                                  className="min-h-[32px] px-2 rounded-lg text-xs font-medium text-slate-500 hover:text-red-600 hover:bg-red-50 dark:text-slate-400 dark:hover:text-red-400 dark:hover:bg-red-950/40 cursor-pointer"
+                                >
+                                  Clear Thumb
+                                </button>
+                              )}
+
                               <button
                                 type="button"
                                 onClick={() => {
-                                  setConfirmError(null);
-                                  setPendingDeleteThumbProject(p);
+                                  setSharingId((curr) => (curr === p.id ? null : p.id));
+                                  setShareError(null);
                                 }}
-                                aria-label={`Remove thumbnail for ${p.name}`}
-                                className="min-h-[32px] px-2 rounded-lg text-xs font-medium text-slate-500 hover:text-red-600 hover:bg-red-50 dark:text-slate-400 dark:hover:text-red-400 dark:hover:bg-red-950/40 cursor-pointer"
+                                aria-label={`Share ${p.name}`}
+                                className={`min-h-[32px] px-2 inline-flex items-center gap-1 rounded-lg text-xs font-medium cursor-pointer ${
+                                  isSharingThis
+                                    ? 'bg-[#0F5C6E]/10 text-[#0F5C6E] dark:bg-sky-400/15 dark:text-sky-300'
+                                    : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+                                }`}
                               >
-                                Clear Thumb
+                                <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>Share</span>
                               </button>
-                            )}
 
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingId(p.id);
+                                  setNameDraft(p.name);
+                                }}
+                                className="min-h-[32px] px-2 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+                              >
+                                Rename
+                              </button>
+                            </>
+                          )}
+
+                          {projects.length > 1 && (isOwner || isExplicitlySharedWithMe) && (
                             <button
                               type="button"
                               onClick={() => {
-                                setSharingId((curr) => (curr === p.id ? null : p.id));
-                                setShareError(null);
+                                setConfirmError(null);
+                                setPendingDeleteProject(p);
                               }}
-                              aria-label={`Share ${p.name}`}
-                              className={`min-h-[32px] px-2 inline-flex items-center gap-1 rounded-lg text-xs font-medium cursor-pointer ${
-                                isSharingThis
-                                  ? 'bg-[#0F5C6E]/10 text-[#0F5C6E] dark:bg-sky-400/15 dark:text-sky-300'
-                                  : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
-                              }`}
+                              aria-label={isOwner ? `Delete ${p.name}` : `Remove shared pattern ${p.name}`}
+                              className="min-w-[32px] min-h-[32px] ml-auto flex items-center justify-center rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
                             >
-                              <Share2 className="w-3.5 h-3.5" aria-hidden="true" />
-                              <span>Share</span>
+                              <Trash2 className="w-4 h-4" />
                             </button>
-
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingId(p.id);
-                                setNameDraft(p.name);
-                              }}
-                              className="min-h-[32px] px-2 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
-                            >
-                              Rename
-                            </button>
-                          </>
-                        )}
-
-                        {projects.length > 1 && (isOwner || isExplicitlySharedWithMe) && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setConfirmError(null);
-                              setPendingDeleteProject(p);
-                            }}
-                            aria-label={isOwner ? `Delete ${p.name}` : `Remove shared pattern ${p.name}`}
-                            className="min-w-[32px] min-h-[32px] ml-auto flex items-center justify-center rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        )}
+                          )}
+                        </div>
                       </div>
                     )}
                   </div>
@@ -1026,6 +1581,32 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
         onCancel={() => {
           setConfirmError(null);
           setPendingRemoveShare(null);
+        }}
+      />
+
+      <ConfirmModal
+        isOpen={pendingDeleteFolder !== null}
+        title={`Delete folder "${pendingDeleteFolder?.name}"?`}
+        description="Patterns inside this folder will move back to Unfiled and remain safely in your library."
+        confirmLabel="Delete Folder"
+        isBusy={isDeletingFolder}
+        error={pendingDeleteFolder ? confirmError : null}
+        onConfirm={async () => {
+          if (!pendingDeleteFolder) return;
+          setConfirmError(null);
+          setIsDeletingFolder(true);
+          try {
+            await onDeleteFolder(pendingDeleteFolder.id);
+            setPendingDeleteFolder(null);
+          } catch (err) {
+            setConfirmError(err instanceof Error ? err.message : 'Unable to delete folder.');
+          } finally {
+            setIsDeletingFolder(false);
+          }
+        }}
+        onCancel={() => {
+          setConfirmError(null);
+          setPendingDeleteFolder(null);
         }}
       />
     </div>

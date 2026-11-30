@@ -4,8 +4,11 @@ import {
   CounterState,
   CursorState,
   CustomGridData,
+  KnittingProject,
+  LibraryFolder,
   PatternNote,
   PatternSourceType,
+  ProjectPatternStateSnapshot,
   UserPreferences,
   UserRole,
 } from '../types/pattern';
@@ -17,6 +20,7 @@ export interface ServerPatternSummary {
   mimeType: string;
   pageCount: number;
   thumbnailDataUrl?: string | null;
+  folderId?: string | null;
   hasGridData?: boolean;
   isPublic?: boolean;
   isOwner: boolean;
@@ -276,11 +280,13 @@ export async function fetchUserDirectory(): Promise<DirectoryUser[]> {
 export async function fetchServerPatterns(): Promise<{
   patterns: ServerPatternSummary[];
   lastActivePatternId: string | null;
+  lastActiveProjectId: string | null;
   pinnedPatternIds: string[];
 }> {
   return apiFetch<{
     patterns: ServerPatternSummary[];
     lastActivePatternId: string | null;
+    lastActiveProjectId: string | null;
     pinnedPatternIds: string[];
   }>('/api/patterns');
 }
@@ -308,6 +314,7 @@ export async function uploadPatternToServer(payload: {
   counters: CounterState;
   notes: PatternNote[];
   thumbnailDataUrl?: string | null;
+  folderId?: string | null;
   isSample?: boolean;
   isPublic?: boolean;
   gridData?: CustomGridData | null;
@@ -326,6 +333,7 @@ export async function uploadPatternToServer(payload: {
       counters: payload.counters,
       notes: payload.notes,
       thumbnailDataUrl: payload.thumbnailDataUrl ?? null,
+      folderId: payload.folderId ?? null,
       isSample: payload.isSample,
       isPublic: payload.isPublic,
       gridData: payload.gridData ?? null,
@@ -432,6 +440,170 @@ export async function updatePatternThumbnailOnServer(
 
 export async function deletePatternOnServer(patternId: string): Promise<void> {
   await apiFetch<{ ok: boolean }>(`/api/patterns/${encodeURIComponent(patternId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function updatePatternFileOnServer(
+  patternId: string,
+  payload: {
+    fileData: ArrayBuffer;
+    mimeType: string;
+    pageCount: number;
+    thumbnailDataUrl?: string | null;
+  }
+): Promise<{
+  sourceType: PatternSourceType;
+  mimeType: string;
+  pageCount: number;
+  hasGridData: boolean;
+  thumbnailDataUrl: string | null;
+  updatedAt: number;
+}> {
+  return apiFetch<{
+    ok: boolean;
+    sourceType: PatternSourceType;
+    mimeType: string;
+    pageCount: number;
+    hasGridData: boolean;
+    thumbnailDataUrl: string | null;
+    updatedAt: number;
+  }>(`/api/patterns/${encodeURIComponent(patternId)}/file`, {
+    method: 'PUT',
+    body: JSON.stringify({
+      fileDataBase64: arrayBufferToBase64(payload.fileData),
+      mimeType: payload.mimeType,
+      pageCount: payload.pageCount,
+      thumbnailDataUrl: payload.thumbnailDataUrl,
+    }),
+  });
+}
+
+export async function fetchLibraryFolders(): Promise<LibraryFolder[]> {
+  const data = await apiFetch<{ folders: LibraryFolder[] }>('/api/folders');
+  return data.folders;
+}
+
+export async function createLibraryFolderOnServer(
+  name: string,
+  parentId: string | null
+): Promise<LibraryFolder> {
+  const data = await apiFetch<{ folder: LibraryFolder }>('/api/folders', {
+    method: 'POST',
+    body: JSON.stringify({ name, parentId }),
+  });
+  return data.folder;
+}
+
+export async function updateLibraryFolderOnServer(
+  folderId: string,
+  patch: { name?: string; parentId?: string | null }
+): Promise<LibraryFolder | null> {
+  const data = await apiFetch<{ ok: boolean; folder: LibraryFolder | null }>(
+    `/api/folders/${encodeURIComponent(folderId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }
+  );
+  return data.folder;
+}
+
+export async function deleteLibraryFolderOnServer(folderId: string): Promise<void> {
+  await apiFetch<{ ok: boolean }>(`/api/folders/${encodeURIComponent(folderId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function assignPatternFolderOnServer(
+  patternId: string,
+  folderId: string | null
+): Promise<string | null> {
+  const data = await apiFetch<{ ok: boolean; folderId: string | null }>(
+    `/api/patterns/${encodeURIComponent(patternId)}/folder`,
+    {
+      method: 'PUT',
+      body: JSON.stringify({ folderId }),
+    }
+  );
+  return data.folderId;
+}
+
+export async function setActiveKnittingProjectOnServer(
+  projectId: string | null
+): Promise<string | null> {
+  const data = await apiFetch<{ ok: boolean; lastActiveProjectId: string | null }>(
+    '/api/auth/active-project',
+    {
+      method: 'PUT',
+      body: JSON.stringify({ projectId }),
+    }
+  );
+  return data.lastActiveProjectId;
+}
+
+export async function fetchKnittingProjects(): Promise<{
+  projects: KnittingProject[];
+  lastActiveProjectId: string | null;
+}> {
+  return apiFetch<{
+    projects: KnittingProject[];
+    lastActiveProjectId: string | null;
+  }>('/api/projects');
+}
+
+export async function createKnittingProjectOnServer(payload: {
+  name: string;
+  patternIds?: string[];
+  activePatternId?: string | null;
+  pinnedPatternIds?: string[];
+  patternStates?: Record<string, ProjectPatternStateSnapshot>;
+}): Promise<KnittingProject> {
+  const data = await apiFetch<{ project: KnittingProject }>('/api/projects', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return data.project;
+}
+
+export async function updateKnittingProjectOnServer(
+  projectId: string,
+  patch: {
+    name?: string;
+    patternIds?: string[];
+    activePatternId?: string | null;
+    pinnedPatternIds?: string[];
+    patternStates?: Record<string, ProjectPatternStateSnapshot>;
+  }
+): Promise<KnittingProject> {
+  const data = await apiFetch<{ ok: boolean; project: KnittingProject }>(
+    `/api/projects/${encodeURIComponent(projectId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    }
+  );
+  return data.project;
+}
+
+export async function saveProjectPatternStateToServer(
+  projectId: string,
+  patternId: string,
+  state: ProjectPatternStateSnapshot,
+  keepalive = false
+): Promise<{ updatedAt: number }> {
+  return apiFetch<{ ok: boolean; updatedAt: number }>(
+    `/api/projects/${encodeURIComponent(projectId)}/pattern-state/${encodeURIComponent(patternId)}`,
+    {
+      method: 'PUT',
+      keepalive,
+      body: JSON.stringify(state),
+    }
+  );
+}
+
+export async function deleteKnittingProjectOnServer(projectId: string): Promise<void> {
+  await apiFetch<{ ok: boolean }>(`/api/projects/${encodeURIComponent(projectId)}`, {
     method: 'DELETE',
   });
 }

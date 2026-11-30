@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS `users` (
   `reset_token_hash` VARCHAR(128) NULL,
   `reset_token_expires_at` BIGINT NULL,
   `last_active_pattern_id` VARCHAR(80) NULL,
+  `last_active_project_id` VARCHAR(80) NULL,
   `pinned_pattern_ids` JSON NULL,
   `preferences_json` JSON NULL,
   `created_at` BIGINT NOT NULL
@@ -81,4 +82,48 @@ CREATE TABLE IF NOT EXISTS `user_pattern_states` (
     FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
   CONSTRAINT `fk_ups_pattern`
     FOREIGN KEY (`pattern_id`) REFERENCES `patterns` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `library_folders` (
+  `id` VARCHAR(80) NOT NULL PRIMARY KEY,
+  `user_id` VARCHAR(64) NOT NULL,
+  `name` VARCHAR(120) NOT NULL,
+  `parent_id` VARCHAR(80) NULL,
+  `created_at` BIGINT NOT NULL,
+  `updated_at` BIGINT NOT NULL,
+  INDEX `idx_library_folders_user` (`user_id`),
+  INDEX `idx_library_folders_parent` (`parent_id`),
+  CONSTRAINT `fk_library_folders_user`
+    FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_library_folders_parent`
+    FOREIGN KEY (`parent_id`) REFERENCES `library_folders` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `user_pattern_folders` (
+  `user_id` VARCHAR(64) NOT NULL,
+  `pattern_id` VARCHAR(80) NOT NULL,
+  `folder_id` VARCHAR(80) NOT NULL,
+  PRIMARY KEY (`user_id`, `pattern_id`),
+  INDEX `idx_upf_folder` (`folder_id`),
+  CONSTRAINT `fk_upf_user`
+    FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_upf_pattern`
+    FOREIGN KEY (`pattern_id`) REFERENCES `patterns` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `fk_upf_folder`
+    FOREIGN KEY (`folder_id`) REFERENCES `library_folders` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `knitting_projects` (
+  `id` VARCHAR(80) NOT NULL PRIMARY KEY,
+  `owner_id` VARCHAR(64) NOT NULL,
+  `name` VARCHAR(255) NOT NULL,
+  `pattern_ids_json` JSON NOT NULL,
+  `active_pattern_id` VARCHAR(80) NULL,
+  `pinned_pattern_ids_json` JSON NOT NULL,
+  `pattern_states_json` LONGTEXT NOT NULL,
+  `created_at` BIGINT NOT NULL,
+  `updated_at` BIGINT NOT NULL,
+  INDEX `idx_kp_owner` (`owner_id`),
+  CONSTRAINT `fk_kp_owner`
+    FOREIGN KEY (`owner_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

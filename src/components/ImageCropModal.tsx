@@ -3,6 +3,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  ClipboardCopy,
   Crop,
   Globe,
   Image as ImageIcon,
@@ -60,6 +61,12 @@ interface ImageCropModalProps {
     pinPageToToolbar: boolean
   ) => Promise<void>;
   onCreatePatternFromCapture?: (payload: CapturePatternPayload) => Promise<void>;
+  onCopyClipFromCapture?: (payload: {
+    sourcePageNumber: number;
+    fileData: ArrayBuffer;
+    width: number;
+    height: number;
+  }) => void;
 }
 
 type DragHandle =
@@ -160,6 +167,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   onSaveThumbnail,
   onSavePdfPageThumbnail,
   onCreatePatternFromCapture,
+  onCopyClipFromCapture,
 }) => {
   const [mode, setMode] = useState<ImageCropMode>(initialMode);
   const [displayTool, setDisplayTool] = useState<DisplayTool>('crop');
@@ -260,7 +268,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     const resolvedInitialMode: ImageCropMode =
       initialMode === 'thumbnail' && !canOpenThumbnailTab
         ? 'display'
-        : initialMode === 'capture' && !onCreatePatternFromCapture
+        : initialMode === 'capture' && !onCreatePatternFromCapture && !onCopyClipFromCapture
         ? 'display'
         : initialMode;
 
@@ -997,6 +1005,30 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     }
   };
 
+  const handleCopyClip = async () => {
+    if (isSaving || !activeBuffer || !onCopyClipFromCapture) return;
+    setIsSaving(true);
+    setError(null);
+    try {
+      const { bytes, width, height } = await cropImageBufferToPngBytes(
+        activeBuffer,
+        activeMime,
+        captureRect
+      );
+      onCopyClipFromCapture({
+        sourcePageNumber: sourceType === 'pdf' ? selectedPage : 1,
+        fileData: bytes.slice().buffer,
+        width,
+        height,
+      });
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to copy selected region.');
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
   const handleReset = () => {
     pushUndoSnapshot(undoKey, activeRect);
     if (mode === 'display') {
@@ -1107,7 +1139,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                 <span>{sourceType === 'pdf' ? 'Crop & Level Page' : 'Crop Pattern Display'}</span>
               </button>
 
-              {onCreatePatternFromCapture && (
+              {(onCreatePatternFromCapture || onCopyClipFromCapture) && (
                 <button
                   type="button"
                   onClick={() => handleSwitchMode('capture')}
@@ -1118,7 +1150,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                   }`}
                 >
                   <Scissors className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Capture New Pattern</span>
+                  <span>Capture / Copy</span>
                 </button>
               )}
 
@@ -1736,37 +1768,52 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
               Cancel
             </button>
 
-            <button
-              type="button"
-              disabled={
-                isSaving ||
-                !natSize ||
-                isRenderingPage ||
-                !activeBuffer ||
-                (mode === 'capture' && !captureName.trim())
-              }
-              onClick={handleConfirm}
-              className="min-h-[40px] px-4 inline-flex items-center gap-1.5 rounded-xl bg-[#0F5C6E] hover:bg-[#0D4B59] text-white text-xs font-semibold cursor-pointer disabled:opacity-40 whitespace-nowrap"
-            >
-              <Check className="w-4 h-4" aria-hidden="true" />
-              <span>
-                {isSaving
-                  ? mode === 'capture'
-                    ? 'Creating...'
-                    : 'Saving...'
-                  : mode === 'capture'
-                  ? 'Create Pattern'
-                  : mode === 'display'
-                  ? sourceType === 'pdf'
-                    ? editedPdfPageCount === 0
-                      ? 'Use Full Pages'
-                      : 'Apply PDF Crop'
-                    : isEssentiallyFullRect(displayRect)
-                    ? 'Use Full Image'
-                    : 'Apply Crop'
-                  : 'Save Thumbnail'}
-              </span>
-            </button>
+            {mode === 'capture' && onCopyClipFromCapture && (
+              <button
+                type="button"
+                disabled={isSaving || !natSize || isRenderingPage || !activeBuffer}
+                onClick={handleCopyClip}
+                title="Copy this region to paste onto another pattern"
+                className="min-h-[40px] px-3.5 inline-flex items-center gap-1.5 rounded-xl border border-[#0F5C6E]/35 dark:border-sky-400/35 bg-[#0F5C6E]/8 dark:bg-sky-500/15 hover:bg-[#0F5C6E]/15 dark:hover:bg-sky-500/25 text-[#0F5C6E] dark:text-sky-200 text-xs font-semibold cursor-pointer disabled:opacity-40 whitespace-nowrap"
+              >
+                <ClipboardCopy className="w-4 h-4" aria-hidden="true" />
+                <span>Copy Clip</span>
+              </button>
+            )}
+
+            {!(mode === 'capture' && !onCreatePatternFromCapture) && (
+              <button
+                type="button"
+                disabled={
+                  isSaving ||
+                  !natSize ||
+                  isRenderingPage ||
+                  !activeBuffer ||
+                  (mode === 'capture' && !captureName.trim())
+                }
+                onClick={handleConfirm}
+                className="min-h-[40px] px-4 inline-flex items-center gap-1.5 rounded-xl bg-[#0F5C6E] hover:bg-[#0D4B59] text-white text-xs font-semibold cursor-pointer disabled:opacity-40 whitespace-nowrap"
+              >
+                <Check className="w-4 h-4" aria-hidden="true" />
+                <span>
+                  {isSaving
+                    ? mode === 'capture'
+                      ? 'Creating...'
+                      : 'Saving...'
+                    : mode === 'capture'
+                    ? 'Create Pattern'
+                    : mode === 'display'
+                    ? sourceType === 'pdf'
+                      ? editedPdfPageCount === 0
+                        ? 'Use Full Pages'
+                        : 'Apply PDF Crop'
+                      : isEssentiallyFullRect(displayRect)
+                      ? 'Use Full Image'
+                      : 'Apply Crop'
+                    : 'Save Thumbnail'}
+                </span>
+              </button>
+            )}
           </div>
         </div>
       </div>

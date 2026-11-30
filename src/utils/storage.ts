@@ -1,4 +1,10 @@
-import { DEFAULT_USER_PREFERENCES, PatternProject, UserPreferences } from '../types/pattern';
+import {
+  DEFAULT_USER_PREFERENCES,
+  KnittingProject,
+  LibraryFolder,
+  PatternProject,
+  UserPreferences,
+} from '../types/pattern';
 
 const DB_NAME = 'rowline-knitting-db-v2';
 const DB_VERSION = 1;
@@ -175,6 +181,10 @@ export function getStoredUserPreferences(userId: string): UserPreferences | null
         typeof parsed.showNoteMarkers === 'boolean'
           ? parsed.showNoteMarkers
           : DEFAULT_USER_PREFERENCES.showNoteMarkers,
+      focusMode:
+        typeof parsed.focusMode === 'boolean'
+          ? parsed.focusMode
+          : DEFAULT_USER_PREFERENCES.focusMode,
     };
   } catch {
     return null;
@@ -186,6 +196,64 @@ export function setStoredUserPreferences(userId: string, preferences: UserPrefer
     localStorage.setItem(`rowline_prefs_${userId}`, JSON.stringify(preferences));
   } catch {
     // ignore storage quota errors
+  }
+}
+
+export function getStoredActiveKnittingProjectId(userId: string): string | null {
+  try {
+    return localStorage.getItem(`rowline_active_kp_${userId}`);
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredActiveKnittingProjectId(userId: string, id: string | null): void {
+  try {
+    if (id) {
+      localStorage.setItem(`rowline_active_kp_${userId}`, id);
+    } else {
+      localStorage.removeItem(`rowline_active_kp_${userId}`);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function getStoredKnittingProjects(userId: string): KnittingProject[] {
+  try {
+    const raw = localStorage.getItem(`rowline_kps_${userId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as KnittingProject[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function setStoredKnittingProjects(userId: string, projects: KnittingProject[]): void {
+  try {
+    localStorage.setItem(`rowline_kps_${userId}`, JSON.stringify(projects));
+  } catch {
+    // ignore
+  }
+}
+
+export function getStoredLibraryFolders(userId: string): LibraryFolder[] {
+  try {
+    const raw = localStorage.getItem(`rowline_folders_${userId}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as LibraryFolder[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function setStoredLibraryFolders(userId: string, folders: LibraryFolder[]): void {
+  try {
+    localStorage.setItem(`rowline_folders_${userId}`, JSON.stringify(folders));
+  } catch {
+    // ignore
   }
 }
 

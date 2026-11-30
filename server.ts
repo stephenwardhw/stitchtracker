@@ -5,7 +5,9 @@ import http from 'http';
 import path from 'path';
 import type { NextFunction, Request, Response } from 'express';
 import type {
+  CounterBgOpacity,
   CounterState,
+  CounterSurfaceColor,
   CursorColor,
   CursorState,
   CustomGridData,
@@ -14,8 +16,11 @@ import type {
   ExtraCounterColor,
   ExtraCounterItem,
   ImageCropRect,
+  KnittingProject,
+  LibraryFolder,
   PatternNote,
   PlacePinState,
+  ProjectPatternStateSnapshot,
   RowDirection,
   TapCountDirection,
   UserPreferences,
@@ -25,10 +30,14 @@ import { DEFAULT_USER_PREFERENCES } from './src/types/pattern.ts';
 import {
   adminUpdateUser,
   claimInitialAdminForUser,
+  createKnittingProject,
+  createLibraryFolder,
   createPatternWithState,
   createUser,
   createUserSession,
   DatabaseUnavailableError,
+  deleteKnittingProject,
+  deleteLibraryFolder,
   deleteOrLeavePattern,
   deleteUserCascade,
   deleteUserSessionByTokenHash,
@@ -39,18 +48,27 @@ import {
   getAccessiblePatternForUser,
   getAdminUserSummaryById,
   getAuthStatusCounts,
+  getKnittingProjectById,
   getPatternMetaById,
   listAccessiblePatternsForUser,
   listAdminUsersWithStats,
+  listKnittingProjects,
+  listLibraryFolders,
   listUserDirectory,
   readPatternBinary,
   readPatternGridData,
+  saveProjectPatternState,
   saveUserPatternState,
   saveUserResetToken,
   setUserLastActivePattern,
+  setUserLastActiveProject,
+  setUserPatternFolder,
   setUserPinnedPatterns,
   setUserPreferences,
   touchUserSession,
+  updateKnittingProjectMeta,
+  updateLibraryFolder,
+  updatePatternFileBinary,
   updatePatternGridContent,
   updatePatternMetadata,
   updatePatternThumbnail,
@@ -98,13 +116,19 @@ const DEFAULT_COUNTERS: CounterState = {
   rowCount: 1,
   targetRows: 20,
   rowTapDirection: 'up',
+  rowColor: 'teal',
+  rowBgOpacity: 15,
   stitchCount: 1,
   targetStitches: 16,
   stitchTapDirection: 'up',
+  stitchColor: 'slate',
+  stitchBgOpacity: 15,
   repeatCount: 1,
   repeatLabel: 'Cable Repeat',
   repeatTarget: 8,
   repeatTapDirection: 'up',
+  repeatColor: 'slate',
+  repeatBgOpacity: 15,
   extraCounters: [],
 };
 
@@ -432,6 +456,33 @@ function sanitizeTapDirection(raw: unknown, fallback: TapCountDirection = 'up'):
   return raw === 'down' ? 'down' : raw === 'up' ? 'up' : fallback;
 }
 
+const VALID_COUNTER_SURFACE_COLORS: CounterSurfaceColor[] = [
+  'slate',
+  'teal',
+  'amber',
+  'sky',
+  'rose',
+  'violet',
+  'emerald',
+];
+
+function sanitizeCounterSurfaceColor(
+  raw: unknown,
+  fallback: CounterSurfaceColor
+): CounterSurfaceColor {
+  return VALID_COUNTER_SURFACE_COLORS.includes(raw as CounterSurfaceColor)
+    ? (raw as CounterSurfaceColor)
+    : fallback;
+}
+
+const VALID_COUNTER_BG_OPACITIES: CounterBgOpacity[] = [15, 35, 65, 90];
+
+function sanitizeCounterBgOpacity(raw: unknown, fallback: CounterBgOpacity = 15): CounterBgOpacity {
+  return VALID_COUNTER_BG_OPACITIES.includes(raw as CounterBgOpacity)
+    ? (raw as CounterBgOpacity)
+    : fallback;
+}
+
 function sanitizeExtraCounters(raw: unknown, fallback: ExtraCounterItem[]): ExtraCounterItem[] {
   if (!Array.isArray(raw)) return fallback;
   const validColors: ExtraCounterColor[] = ['teal', 'amber', 'sky', 'rose', 'violet', 'emerald'];
@@ -452,6 +503,7 @@ function sanitizeExtraCounters(raw: unknown, fallback: ExtraCounterItem[]): Extr
           ? Math.round(clampNum(ec.target, 1, 100000, 1))
           : null,
       color: validColors.includes(ec.color as ExtraCounterColor) ? (ec.color as ExtraCounterColor) : 'teal',
+      bgOpacity: sanitizeCounterBgOpacity(ec.bgOpacity, 15),
       showDescription: typeof ec.showDescription === 'boolean' ? ec.showDescription : Boolean(desc),
       tapDirection: sanitizeTapDirection(ec.tapDirection, 'up'),
     });
@@ -470,6 +522,8 @@ function sanitizeCounters(raw: unknown, fallback: CounterState): CounterState {
         ? Math.round(clampNum(src.targetRows, 1, 100000, 1))
         : fallback.targetRows,
     rowTapDirection: sanitizeTapDirection(src.rowTapDirection, fallback.rowTapDirection ?? 'up'),
+    rowColor: sanitizeCounterSurfaceColor(src.rowColor, fallback.rowColor ?? 'teal'),
+    rowBgOpacity: sanitizeCounterBgOpacity(src.rowBgOpacity, fallback.rowBgOpacity ?? 15),
     stitchCount: Math.round(clampNum(src.stitchCount, 0, 100000, fallback.stitchCount)),
     targetStitches:
       src.targetStitches === null
@@ -478,6 +532,8 @@ function sanitizeCounters(raw: unknown, fallback: CounterState): CounterState {
         ? Math.round(clampNum(src.targetStitches, 1, 100000, 1))
         : fallback.targetStitches,
     stitchTapDirection: sanitizeTapDirection(src.stitchTapDirection, fallback.stitchTapDirection ?? 'up'),
+    stitchColor: sanitizeCounterSurfaceColor(src.stitchColor, fallback.stitchColor ?? 'slate'),
+    stitchBgOpacity: sanitizeCounterBgOpacity(src.stitchBgOpacity, fallback.stitchBgOpacity ?? 15),
     repeatCount: Math.round(clampNum(src.repeatCount, 0, 100000, fallback.repeatCount)),
     repeatLabel:
       typeof src.repeatLabel === 'string'
@@ -490,6 +546,8 @@ function sanitizeCounters(raw: unknown, fallback: CounterState): CounterState {
         ? Math.round(clampNum(src.repeatTarget, 1, 100000, 1))
         : fallback.repeatTarget,
     repeatTapDirection: sanitizeTapDirection(src.repeatTapDirection, fallback.repeatTapDirection ?? 'up'),
+    repeatColor: sanitizeCounterSurfaceColor(src.repeatColor, fallback.repeatColor ?? 'slate'),
+    repeatBgOpacity: sanitizeCounterBgOpacity(src.repeatBgOpacity, fallback.repeatBgOpacity ?? 15),
     extraCounters: sanitizeExtraCounters(src.extraCounters, fallback.extraCounters || []),
   };
 }
@@ -686,6 +744,34 @@ function parsePinnedPatternEntry(raw: string): { canonical: string; patternId: s
   return null;
 }
 
+function sanitizeProjectStateSnapshot(
+  raw: unknown,
+  fallback?: ProjectPatternStateSnapshot
+): ProjectPatternStateSnapshot {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Partial<ProjectPatternStateSnapshot>) : {};
+  return {
+    currentPage: Math.round(clampNum(src.currentPage, 1, 2000, fallback?.currentPage ?? 1)),
+    cursor: sanitizeCursor(src.cursor, fallback?.cursor ?? DEFAULT_CURSOR),
+    counters: sanitizeCounters(src.counters, fallback?.counters ?? DEFAULT_COUNTERS),
+    notes: src.notes !== undefined ? sanitizeNotes(src.notes) : (fallback?.notes ?? []),
+    updatedAt: typeof src.updatedAt === 'number' && Number.isFinite(src.updatedAt) ? src.updatedAt : Date.now(),
+  };
+}
+
+function sanitizePinnedList(rawIds: unknown, accessibleSet: Set<string>): string[] {
+  if (!Array.isArray(rawIds)) return [];
+  const seen = new Set<string>();
+  const validIds: string[] = [];
+  for (const rawId of rawIds.slice(0, 80)) {
+    if (typeof rawId !== 'string') continue;
+    const parsed = parsePinnedPatternEntry(rawId);
+    if (!parsed || seen.has(parsed.canonical) || !accessibleSet.has(parsed.patternId)) continue;
+    seen.add(parsed.canonical);
+    validIds.push(parsed.canonical);
+  }
+  return validIds;
+}
+
 function publicUser(user: UserRecord) {
   return {
     id: user.id,
@@ -693,6 +779,7 @@ function publicUser(user: UserRecord) {
     displayName: user.displayName,
     role: user.role,
     lastActivePatternId: user.lastActivePatternId,
+    lastActiveProjectId: user.lastActiveProjectId ?? null,
     pinnedPatternIds: user.pinnedPatternIds ?? [],
     preferences: sanitizeUserPreferences(user.preferences, DEFAULT_USER_PREFERENCES),
     createdAt: user.createdAt,
@@ -1319,8 +1406,15 @@ async function createApp() {
       });
 
       res.json({
-        patterns,
+        patterns: patterns.map((item) => {
+          const match = rows.find((r) => r.pattern.id === item.id);
+          return {
+            ...item,
+            folderId: match?.pattern.folderId ?? null,
+          };
+        }),
         lastActivePatternId: currentUser.lastActivePatternId || null,
+        lastActiveProjectId: currentUser.lastActiveProjectId || null,
         pinnedPatternIds,
       });
     })
@@ -1427,6 +1521,18 @@ async function createApp() {
 
       await createPatternWithState(meta, fileBuf, initialState, gridDataJson);
 
+      const requestedFolderId =
+        typeof req.body?.folderId === 'string' && /^[a-zA-Z0-9_-]{4,80}$/.test(req.body.folderId)
+          ? req.body.folderId
+          : null;
+      let assignedFolderId: string | null = null;
+      if (requestedFolderId) {
+        const folderStatus = await setUserPatternFolder(currentUser.id, meta.id, requestedFolderId);
+        if (folderStatus === 'ok') {
+          assignedFolderId = requestedFolderId;
+        }
+      }
+
       res.status(201).json({
         pattern: {
           id: meta.id,
@@ -1435,6 +1541,7 @@ async function createApp() {
           mimeType: meta.mimeType,
           pageCount: meta.pageCount,
           thumbnailDataUrl: meta.thumbnailDataUrl || null,
+          folderId: assignedFolderId,
           hasGridData: Boolean(meta.hasGridData),
           isPublic: Boolean(meta.isPublic),
           isOwner: true,
@@ -1742,6 +1849,473 @@ async function createApp() {
       }
 
       await deleteOrLeavePattern(patternId, currentUser.id, isOwner);
+      res.json({ ok: true });
+    })
+  );
+
+  // Replace an owned pattern's binary file (used when pasting expanded composite clips)
+  app.put(
+    '/api/patterns/:id/file',
+    requireAuth,
+    asyncRoute(async (req: AuthedRequest, res) => {
+      const currentUser = req.authUser!;
+      const patternId = String(req.params.id || '');
+      const pattern = await getPatternMetaById(patternId);
+      if (!pattern) {
+        res.status(404).json({ error: 'Pattern not found' });
+        return;
+      }
+      if (pattern.ownerId !== currentUser.id) {
+        res.status(403).json({ error: 'Only the pattern owner can update this pattern file.' });
+        return;
+      }
+
+      const fileDataBase64 =
+        typeof req.body?.fileDataBase64 === 'string' ? req.body.fileDataBase64 : '';
+      if (!fileDataBase64) {
+        res.status(400).json({ error: 'Pattern file data is required.' });
+        return;
+      }
+      const fileBuf = Buffer.from(fileDataBase64, 'base64');
+      if (fileBuf.length === 0 || fileBuf.length > MAX_UPLOAD_BYTES) {
+        res.status(400).json({ error: 'Pattern file must be between 1 byte and 25 MB.' });
+        return;
+      }
+
+      const allowedMimes = new Set([
+        'application/pdf',
+        'image/png',
+        'image/jpeg',
+        'image/webp',
+        'image/gif',
+      ]);
+      const rawMime =
+        typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim().toLowerCase() : '';
+      const nextMimeType = allowedMimes.has(rawMime) ? rawMime : pattern.mimeType;
+      const nextSourceType = nextMimeType === 'application/pdf' ? 'pdf' : 'image';
+      const nextPageCount = Math.round(clampNum(req.body?.pageCount, 1, 2000, pattern.pageCount));
+
+      let nextThumbnail: string | null | undefined = undefined;
+      if (req.body?.thumbnailDataUrl !== undefined) {
+        const thumbCheck = sanitizeThumbnailDataUrl(req.body.thumbnailDataUrl);
+        if (!thumbCheck.ok) {
+          res.status(400).json({ error: thumbCheck.error });
+          return;
+        }
+        nextThumbnail = thumbCheck.value;
+      }
+
+      const now = Date.now();
+      await updatePatternFileBinary(
+        patternId,
+        nextSourceType,
+        nextMimeType,
+        nextPageCount,
+        fileBuf,
+        Boolean(pattern.hasGridData),
+        nextThumbnail,
+        now
+      );
+
+      res.json({
+        ok: true,
+        sourceType: nextSourceType,
+        mimeType: nextMimeType,
+        pageCount: nextPageCount,
+        hasGridData: false,
+        thumbnailDataUrl: nextThumbnail !== undefined ? nextThumbnail : pattern.thumbnailDataUrl ?? null,
+        updatedAt: now,
+      });
+    })
+  );
+
+  // Per-user Library Folders CRUD + pattern folder assignment
+  app.get(
+    '/api/folders',
+    requireAuth,
+    asyncRoute(async (req: AuthedRequest, res) => {
+      const currentUser = req.authUser!;
+      const folders = await listLibraryFolders(currentUser.id);
+      res.json({ folders });
+    })
+  );
+
+  app.post(
+    '/api/folders',
+    requireAuth,
+    asyncRoute(async (req: AuthedRequest, res) => {
+      const currentUser = req.authUser!;
+      const name = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 80) : '';
+      if (!name) {
+        res.status(400).json({ error: 'Folder name is required.' });
+        return;
+      }
+      const parentId =
+        typeof req.body?.parentId === 'string' && /^[a-zA-Z0-9_-]{4,80}$/.test(req.body.parentId)
+          ? req.body.parentId
+          : null;
+      const now = Date.now();
+      const folder: LibraryFolder = {
+        id: crypto.randomUUID(),
+        name,
+        parentId,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const outcome = await createLibraryFolder(currentUser.id, folder);
+      if (outcome === 'invalid_parent') {
+        res.status(404).json({ error: 'Parent folder not found.' });
+        return;
+      }
+      res.status(201).json({ folder });
+    })
+  );
+
+  app.patch(
+    '/api/folders/:id',
+    requireAuth,
+    asyncRoute(async (req: AuthedRequest, res) => {
+      const currentUser = req.authUser!;
+      const folderId = String(req.params.id || '');
+      let nextName: string | undefined;
+      if (typeof req.body?.name === 'string') {
+        const trimmed = req.body.name.trim().slice(0, 80);
+        if (!trimmed) {
+          res.status(400).json({ error: 'Folder name cannot be empty.' });
+          return;
+        }
+        nextName = trimmed;
+      }
+      let nextParentId: string | null | undefined = undefined;
+      if (req.body?.parentId === null) {
+        nextParentId = null;
+      } else if (typeof req.body?.parentId === 'string') {
+        if (!/^[a-zA-Z0-9_-]{4,80}$/.test(req.body.parentId)) {
+          res.status(400).json({ error: 'Invalid parent folder ID.' });
+          return;
+        }
+        nextParentId = req.body.parentId;
+      }
+
+      const outcome = await updateLibraryFolder(
+        folderId,
+        currentUser.id,
+        { name: nextName, parentId: nextParentId },
+        Date.now()
+      );
+      if (outcome === 'not_found') {
+        res.status(404).json({ error: 'Folder not found.' });
+        return;
+      }
+      if (outcome === 'invalid_parent') {
+        res.status(404).json({ error: 'Parent folder not found.' });
+        return;
+      }
+      if (outcome === 'cycle') {
+        res.status(400).json({ error: 'Cannot move a folder inside itself or a descendant.' });
+        return;
+      }
+      const folders = await listLibraryFolders(currentUser.id);
+      const updated = folders.find((f) => f.id === folderId) ?? null;
+      res.json({ ok: true, folder: updated });
+    })
+  );
+
+  app.delete(
+    '/api/folders/:id',
+    requireAuth,
+    asyncRoute(async (req: AuthedRequest, res) => {
+      const currentUser = req.authUser!;
+      const folderId = String(req.params.id || '');
+      const deleted = await deleteLibraryFolder(folderId, currentUser.id);
+      if (!deleted) {
+        res.status(404).json({ error: 'Folder not found.' });
+        return;
+      }
+      res.json({ ok: true });
+    })
+  );
+
+  app.put(
+    '/api/patterns/:id/folder',
+    requireAuth,
+    asyncRoute(async (req: AuthedRequest, res) => {
+      const currentUser = req.authUser!;
+      const patternId = String(req.params.id || '');
+      const accessible = await getAccessiblePatternForUser(patternId, currentUser.id);
+      if (!accessible) {
+        res.status(404).json({ error: 'Pattern not found' });
+        return;
+      }
+
+      let folderId: string | null = null;
+      if (req.body?.folderId !== null && req.body?.folderId !== undefined && req.body?.folderId !== '') {
+        if (
+          typeof req.body.folderId !== 'string' ||
+          !/^[a-zA-Z0-9_-]{4,80}$/.test(req.body.folderId)
+        ) {
+          res.status(400).json({ error: 'Invalid folder ID.' });
+          return;
+        }
+        folderId = req.body.folderId;
+      }
+
+      const outcome = await setUserPatternFolder(currentUser.id, patternId, folderId);
+      if (outcome === 'invalid_folder') {
+        res.status(404).json({ error: 'Target folder not found.' });
+        return;
+      }
+      res.json({ ok: true, folderId });
+    })
+  );
+
+  // Active Knitting Project selection + CRUD
+  app.put(
+    '/api/auth/active-project',
+    requireAuth,
+    asyncRoute(async (req: AuthedRequest, res) => {
+      const currentUser = req.authUser!;
+      const rawId = req.body?.projectId;
+      if (rawId === null || rawId === undefined || rawId === '') {
+        await setUserLastActiveProject(currentUser.id, null);
+        res.json({ ok: true, lastActiveProjectId: null });
+        return;
+      }
+      if (typeof rawId !== 'string' || !/^[a-zA-Z0-9_-]{4,80}$/.test(rawId)) {
+        res.status(400).json({ error: 'Invalid project ID.' });
+        return;
+      }
+      const proj = await getKnittingProjectById(rawId, currentUser.id);
+      if (!proj) {
+        res.status(404).json({ error: 'Project not found.' });
+        return;
+      }
+      await setUserLastActiveProject(currentUser.id, proj.id);
+      res.json({ ok: true, lastActiveProjectId: proj.id });
+    })
+  );
+
+  app.get(
+    '/api/projects',
+    requireAuth,
+    asyncRoute(async (req: AuthedRequest, res) => {
+      const currentUser = req.authUser!;
+      const accessible = await listAccessiblePatternsForUser(currentUser.id);
+      const accessibleSet = new Set(accessible.map((r) => r.pattern.id));
+      const projects = await listKnittingProjects(currentUser.id);
+      const sanitizedProjects = projects.map((proj) => ({
+        ...proj,
+        patternIds: proj.patternIds.filter((pid) => accessibleSet.has(pid)),
+        activePatternId:
+          proj.activePatternId && accessibleSet.has(proj.activePatternId)
+            ? proj.activePatternId
+            : proj.patternIds.find((pid) => accessibleSet.has(pid)) ?? null,
+        pinnedPatternIds: sanitizePinnedList(proj.pinnedPatternIds, accessibleSet),
+      }));
+      res.json({
+        projects: sanitizedProjects,
+        lastActiveProjectId: currentUser.lastActiveProjectId ?? null,
+      });
+    })
+  );
+
+  app.post(
+    '/api/projects',
+    requireAuth,
+    asyncRoute(async (req: AuthedRequest, res) => {
+      const currentUser = req.authUser!;
+      const name = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 120) : '';
+      if (!name) {
+        res.status(400).json({ error: 'Project name is required.' });
+        return;
+      }
+
+      const accessible = await listAccessiblePatternsForUser(currentUser.id);
+      const accessibleSet = new Set(accessible.map((r) => r.pattern.id));
+
+      const patternIdsRaw: unknown[] = Array.isArray(req.body?.patternIds)
+        ? req.body.patternIds
+        : [];
+      const patternIds: string[] = Array.from(
+        new Set<string>(
+          patternIdsRaw.filter(
+            (pid: unknown): pid is string => typeof pid === 'string' && accessibleSet.has(pid)
+          )
+        )
+      ).slice(0, 100);
+
+      const activePatternId =
+        typeof req.body?.activePatternId === 'string' &&
+        accessibleSet.has(req.body.activePatternId)
+          ? req.body.activePatternId
+          : patternIds[0] ?? null;
+      if (activePatternId && !patternIds.includes(activePatternId)) {
+        patternIds.unshift(activePatternId);
+      }
+
+      const pinnedPatternIds = sanitizePinnedList(req.body?.pinnedPatternIds, accessibleSet);
+      const rawStates =
+        req.body?.patternStates &&
+        typeof req.body.patternStates === 'object' &&
+        !Array.isArray(req.body.patternStates)
+          ? (req.body.patternStates as Record<string, unknown>)
+          : {};
+      const patternStates: Record<string, ProjectPatternStateSnapshot> = {};
+      for (const [pid, st] of Object.entries(rawStates).slice(0, 100)) {
+        if (!accessibleSet.has(pid)) continue;
+        patternStates[pid] = sanitizeProjectStateSnapshot(st);
+      }
+
+      const now = Date.now();
+      const project: KnittingProject = {
+        id:
+          typeof req.body?.id === 'string' && /^[a-zA-Z0-9_-]{4,80}$/.test(req.body.id)
+            ? req.body.id
+            : crypto.randomUUID(),
+        name,
+        patternIds,
+        activePatternId,
+        pinnedPatternIds,
+        patternStates,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await createKnittingProject(currentUser.id, project);
+      res.status(201).json({ project });
+    })
+  );
+
+  app.patch(
+    '/api/projects/:id',
+    requireAuth,
+    asyncRoute(async (req: AuthedRequest, res) => {
+      const currentUser = req.authUser!;
+      const projectId = String(req.params.id || '');
+      const existing = await getKnittingProjectById(projectId, currentUser.id);
+      if (!existing) {
+        res.status(404).json({ error: 'Project not found.' });
+        return;
+      }
+
+      const accessible = await listAccessiblePatternsForUser(currentUser.id);
+      const accessibleSet = new Set(accessible.map((r) => r.pattern.id));
+
+      let nextName: string | undefined;
+      if (typeof req.body?.name === 'string') {
+        const trimmed = req.body.name.trim().slice(0, 120);
+        if (!trimmed) {
+          res.status(400).json({ error: 'Project name cannot be empty.' });
+          return;
+        }
+        nextName = trimmed;
+      }
+
+      let nextPatternIds: string[] | undefined;
+      if (Array.isArray(req.body?.patternIds)) {
+        nextPatternIds = Array.from(
+          new Set<string>(
+            (req.body.patternIds as unknown[]).filter(
+              (pid: unknown): pid is string => typeof pid === 'string' && accessibleSet.has(pid)
+            )
+          )
+        ).slice(0, 100);
+      }
+
+      let nextActivePatternId: string | null | undefined;
+      if (req.body?.activePatternId === null) {
+        nextActivePatternId = null;
+      } else if (typeof req.body?.activePatternId === 'string') {
+        nextActivePatternId = accessibleSet.has(req.body.activePatternId)
+          ? req.body.activePatternId
+          : existing.activePatternId;
+      }
+
+      let nextPinnedPatternIds: string[] | undefined;
+      if (Array.isArray(req.body?.pinnedPatternIds)) {
+        nextPinnedPatternIds = sanitizePinnedList(req.body.pinnedPatternIds, accessibleSet);
+      }
+
+      let nextPatternStates: Record<string, ProjectPatternStateSnapshot> | undefined;
+      if (
+        req.body?.patternStates &&
+        typeof req.body.patternStates === 'object' &&
+        !Array.isArray(req.body.patternStates)
+      ) {
+        nextPatternStates = { ...existing.patternStates };
+        for (const [pid, st] of Object.entries(
+          req.body.patternStates as Record<string, unknown>
+        ).slice(0, 100)) {
+          if (!accessibleSet.has(pid)) continue;
+          nextPatternStates[pid] = sanitizeProjectStateSnapshot(st, existing.patternStates[pid]);
+        }
+      }
+
+      const updated = await updateKnittingProjectMeta(
+        projectId,
+        currentUser.id,
+        {
+          name: nextName,
+          patternIds: nextPatternIds,
+          activePatternId: nextActivePatternId,
+          pinnedPatternIds: nextPinnedPatternIds,
+          patternStates: nextPatternStates,
+        },
+        Date.now()
+      );
+      res.json({ ok: true, project: updated });
+    })
+  );
+
+  app.put(
+    '/api/projects/:id/pattern-state/:patternId',
+    requireAuth,
+    asyncRoute(async (req: AuthedRequest, res) => {
+      const currentUser = req.authUser!;
+      const projectId = String(req.params.id || '');
+      const patternId = String(req.params.patternId || '');
+
+      const existing = await getKnittingProjectById(projectId, currentUser.id);
+      if (!existing) {
+        res.status(404).json({ error: 'Project not found.' });
+        return;
+      }
+      const accessible = await getAccessiblePatternForUser(patternId, currentUser.id);
+      if (!accessible) {
+        res.status(404).json({ error: 'Pattern not found.' });
+        return;
+      }
+
+      const now = Date.now();
+      const snapshot = sanitizeProjectStateSnapshot(
+        { ...req.body, updatedAt: now },
+        existing.patternStates[patternId]
+      );
+      const saved = await saveProjectPatternState(
+        projectId,
+        currentUser.id,
+        patternId,
+        snapshot,
+        now
+      );
+      if (!saved) {
+        res.status(404).json({ error: 'Project not found.' });
+        return;
+      }
+      res.json({ ok: true, updatedAt: now });
+    })
+  );
+
+  app.delete(
+    '/api/projects/:id',
+    requireAuth,
+    asyncRoute(async (req: AuthedRequest, res) => {
+      const currentUser = req.authUser!;
+      const projectId = String(req.params.id || '');
+      const deleted = await deleteKnittingProject(projectId, currentUser.id);
+      if (!deleted) {
+        res.status(404).json({ error: 'Project not found.' });
+        return;
+      }
       res.json({ ok: true });
     })
   );

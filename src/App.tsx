@@ -26,12 +26,14 @@ import { CollapsedNotesStrip, NotesPanel } from './components/NotesPanel';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PatternCanvas } from './components/PatternCanvas';
 import { ProjectLibraryModal } from './components/ProjectLibraryModal';
+import { ProjectsModal } from './components/ProjectsModal';
 import { QuickSwitchToolbar } from './components/QuickSwitchToolbar';
 import { TutorialModal } from './components/TutorialModal';
 import { WorkspaceHeader } from './components/WorkspaceHeader';
 import { useAutoSavePattern } from './hooks/useAutoSavePattern';
 import {
   AuthUser,
+  CopiedPatternClip,
   CounterState,
   CursorState,
   CustomGridData,
@@ -39,12 +41,22 @@ import {
   DEFAULT_CURSOR_STATE,
   DEFAULT_USER_PREFERENCES,
   ImageCropRect,
+  KnittingProject,
+  LibraryFolder,
   PatternNote,
   PatternProject,
+  ProjectPatternStateSnapshot,
   UserPreferences,
 } from './types/pattern';
 import {
+  assignPatternFolderOnServer,
+  createKnittingProjectOnServer,
+  createLibraryFolderOnServer,
+  deleteKnittingProjectOnServer,
+  deleteLibraryFolderOnServer,
   deletePatternOnServer,
+  fetchKnittingProjects,
+  fetchLibraryFolders,
   fetchPatternBinary,
   fetchPatternGridData,
   fetchServerPatterns,
@@ -53,28 +65,39 @@ import {
   savePatternStateToServer,
   saveUserPreferencesOnServer,
   ServerPatternSummary,
+  setActiveKnittingProjectOnServer,
   setActivePatternOnServer,
   setPinnedPatternsOnServer,
+  updateKnittingProjectOnServer,
+  updateLibraryFolderOnServer,
+  updatePatternFileOnServer,
   updatePatternGridOnServer,
   updatePatternMetaOnServer,
   updatePatternThumbnailOnServer,
   uploadPatternToServer,
 } from './utils/api';
 import { RenderedGridPng } from './utils/gridRenderer';
-import { exportAnnotatedPdf } from './utils/pdfExport';
+import { ClipPlacementRect, compositeClipOntoPattern } from './utils/patternComposite';
+import { exportAnnotatedPdf, PdfExportOptions } from './utils/pdfExport';
 import { renderPdfPageThumbnailDataUrl } from './utils/pdfRender';
 import { generateSampleChartBuffer } from './utils/samplePattern';
 import {
   cacheProjectForUser,
   formatPinnedEntry,
   getCachedProjectsForUser,
+  getStoredActiveKnittingProjectId,
   getStoredActiveProjectId,
+  getStoredKnittingProjects,
+  getStoredLibraryFolders,
   getStoredPinnedPatternIds,
   getStoredTheme,
   getStoredUserPreferences,
   parsePinnedEntry,
   removeCachedProjectForUser,
+  setStoredActiveKnittingProjectId,
   setStoredActiveProjectId,
+  setStoredKnittingProjects,
+  setStoredLibraryFolders,
   setStoredPinnedPatternIds,
   setStoredTheme,
   setStoredUserPreferences,
@@ -134,6 +157,7 @@ function mergeSummaryWithCache(
       summary.thumbnailDataUrl !== undefined
         ? summary.thumbnailDataUrl
         : cached?.thumbnailDataUrl ?? null,
+    folderId: summary.folderId !== undefined ? summary.folderId : cached?.folderId ?? null,
     updatedAt: useCachedState ? cached.updatedAt : summary.updatedAt,
     isSample: summary.isSample,
     isPublic: Boolean(summary.isPublic),
@@ -146,6 +170,16 @@ function mergeSummaryWithCache(
   };
 }
 
+function toPatternSnapshot(project: PatternProject): ProjectPatternStateSnapshot {
+  return {
+    currentPage: project.currentPage,
+    cursor: project.cursor,
+    counters: project.counters,
+    notes: project.notes,
+    updatedAt: project.updatedAt,
+  };
+}
+
 export default function App() {
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [hasAdmin, setHasAdmin] = useState<boolean>(true);
@@ -154,6 +188,10 @@ export default function App() {
   const [projects, setProjects] = useState<PatternProject[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string>('');
   const [pinnedPatternIds, setPinnedPatternIds] = useState<string[]>([]);
+  const [folders, setFolders] = useState<LibraryFolder[]>([]);
+  const [knittingProjects, setKnittingProjects] = useState<KnittingProject[]>([]);
+  const [activeKnittingProjectId, setActiveKnittingProjectId] = useState<string | null>(null);
+  const [copiedClip, setCopiedClip] = useState<CopiedPatternClip | null>(null);
   const [isInitializing, setIsInitializing] = useState(true);
   const [isLoadingFile, setIsLoadingFile] = useState(false);
   const [dirtyRevision, setDirtyRevision] = useState(0);
@@ -177,6 +215,7 @@ export default function App() {
   );
   const [mobileSheet, setMobileSheet] = useState<MobileSheet>('none');
   const [isLibraryOpen, setIsLibraryOpen] = useState(false);
+  const [isProjectsOpen, setIsProjectsOpen] = useState(false);
   const [isGridBuilderOpen, setIsGridBuilderOpen] = useState(false);
   const [editingGridPattern, setEditingGridPattern] =
     useState<EditableGridPatternInput | null>(null);
@@ -194,21 +233,32 @@ export default function App() {
 
   const quickUploadRef = useRef<HTMLInputElement>(null);
   const activeProjectIdRef = useRef<string>('');
+  const activeKnittingProjectIdRef = useRef<string | null>(null);
   const currentUserRef = useRef<AuthUser | null>(null);
   const prefsHydratedUserIdRef = useRef<string | null>(null);
+  const personalStatesRef = useRef<Record<string, ProjectPatternStateSnapshot>>({});
+  const personalPinnedRef = useRef<string[]>([]);
   const preFocusPanelsRef = useRef<{ notesCollapsed: boolean; countersCollapsed: boolean } | null>(
     null
   );
 
   const activeProject = projects.find((p) => p.id === activeProjectId) || projects[0] || null;
+  const activeKnittingProject = activeKnittingProjectId
+    ? knittingProjects.find((kp) => kp.id === activeKnittingProjectId) || null
+    : null;
 
   const { syncStatus, hasUnsavedChanges, syncPendingNow, markSynced, markOffline } =
     useAutoSavePattern({
       userId: currentUser?.id ?? null,
       project: activeProject,
+      activeKnittingProjectId,
       dirtyRevision,
       idleDelayMs: 2500,
     });
+
+  useEffect(() => {
+    activeKnittingProjectIdRef.current = activeKnittingProjectId;
+  }, [activeKnittingProjectId]);
 
   useEffect(() => {
     activeProjectIdRef.current = activeProjectId;
@@ -374,13 +424,34 @@ export default function App() {
         let mergedProjects: PatternProject[] = [];
         let preferredId: string | null = null;
         let nextPinnedIds: string[] = [];
+        let loadedFolders: LibraryFolder[] = getStoredLibraryFolders(user.id);
+        let loadedKnittingProjects: KnittingProject[] = getStoredKnittingProjects(user.id);
+        let preferredKpId: string | null = getStoredActiveKnittingProjectId(user.id);
 
         try {
-          const {
-            patterns,
-            lastActivePatternId,
-            pinnedPatternIds: serverPinnedIds,
-          } = await fetchServerPatterns();
+          const [
+            {
+              patterns,
+              lastActivePatternId,
+              lastActiveProjectId,
+              pinnedPatternIds: serverPinnedIds,
+            },
+            serverFolders,
+            serverProjectsData,
+          ] = await Promise.all([
+            fetchServerPatterns(),
+            fetchLibraryFolders().catch(() => loadedFolders),
+            fetchKnittingProjects().catch(() => ({
+              projects: loadedKnittingProjects,
+              lastActiveProjectId: preferredKpId,
+            })),
+          ]);
+
+          loadedFolders = serverFolders;
+          setStoredLibraryFolders(user.id, loadedFolders);
+          loadedKnittingProjects = serverProjectsData.projects;
+          setStoredKnittingProjects(user.id, loadedKnittingProjects);
+
           if (patterns.length === 0) {
             const sampleBuf = await generateSampleChartBuffer();
             const now = Date.now();
@@ -439,6 +510,12 @@ export default function App() {
             });
             setStoredPinnedPatternIds(user.id, nextPinnedIds);
           }
+
+          preferredKpId =
+            serverProjectsData.lastActiveProjectId ??
+            lastActiveProjectId ??
+            user.lastActiveProjectId ??
+            getStoredActiveKnittingProjectId(user.id);
           markSynced();
         } catch {
           // Offline fallback using user's cached IndexedDB patterns
@@ -456,10 +533,55 @@ export default function App() {
           }
         }
 
+        // Record personal workspace snapshots before any active knitting project override is overlayed
+        const nextPersonalStates: Record<string, ProjectPatternStateSnapshot> = {};
+        for (const p of mergedProjects) {
+          nextPersonalStates[p.id] = toPatternSnapshot(p);
+        }
+        personalStatesRef.current = nextPersonalStates;
+        personalPinnedRef.current = nextPinnedIds;
+
+        const mergedIdSet = new Set(mergedProjects.map((p) => p.id));
+        const activeKp =
+          preferredKpId && loadedKnittingProjects.some((kp) => kp.id === preferredKpId)
+            ? loadedKnittingProjects.find((kp) => kp.id === preferredKpId) || null
+            : null;
+
+        let workingProjects = mergedProjects;
+        let workingPinnedIds = nextPinnedIds;
+
+        if (activeKp) {
+          workingPinnedIds = activeKp.pinnedPatternIds.filter((entry) => {
+            const parsed = parsePinnedEntry(entry);
+            return Boolean(parsed && mergedIdSet.has(parsed.patternId));
+          });
+          workingProjects = mergedProjects.map((p) => {
+            const snap = activeKp.patternStates[p.id];
+            if (!snap) return p;
+            return {
+              ...p,
+              currentPage: snap.currentPage,
+              cursor: normalizeCursor(snap.cursor),
+              counters: normalizeCounters(snap.counters),
+              notes: Array.isArray(snap.notes) ? snap.notes : [],
+              updatedAt: snap.updatedAt,
+            };
+          });
+          if (activeKp.activePatternId && mergedIdSet.has(activeKp.activePatternId)) {
+            preferredId = activeKp.activePatternId;
+          } else if (activeKp.patternIds.some((pid) => mergedIdSet.has(pid))) {
+            preferredId = activeKp.patternIds.find((pid) => mergedIdSet.has(pid)) || preferredId;
+          }
+        }
+
         const chosen =
-          mergedProjects.find((p) => p.id === preferredId) || mergedProjects[0] || null;
-        setProjects(mergedProjects);
-        setPinnedPatternIds(nextPinnedIds);
+          workingProjects.find((p) => p.id === preferredId) || workingProjects[0] || null;
+        setFolders(loadedFolders);
+        setKnittingProjects(loadedKnittingProjects);
+        setActiveKnittingProjectId(activeKp ? activeKp.id : null);
+        setStoredActiveKnittingProjectId(user.id, activeKp ? activeKp.id : null);
+        setProjects(workingProjects);
+        setPinnedPatternIds(workingPinnedIds);
         if (chosen) {
           setActiveProjectId(chosen.id);
           setStoredActiveProjectId(user.id, chosen.id);
@@ -555,13 +677,37 @@ export default function App() {
 
   const updateActiveProject = useCallback(
     (updater: (prev: PatternProject) => PatternProject) => {
-      if (!currentUserRef.current) return;
+      const user = currentUserRef.current;
+      if (!user) return;
       const targetId = activeProjectIdRef.current;
+      const kpId = activeKnittingProjectIdRef.current;
 
       setProjects((prev) => {
         const current = prev.find((p) => p.id === targetId) || prev[0];
         if (!current) return prev;
         const next = { ...updater(current), updatedAt: Date.now() };
+        const snap = toPatternSnapshot(next);
+        if (!kpId) {
+          personalStatesRef.current[next.id] = snap;
+        } else {
+          setKnittingProjects((kps) => {
+            const nextKps = kps.map((kp) => {
+              if (kp.id !== kpId) return kp;
+              const nextIds = kp.patternIds.includes(next.id)
+                ? kp.patternIds
+                : [...kp.patternIds, next.id];
+              return {
+                ...kp,
+                patternIds: nextIds,
+                activePatternId: next.id,
+                patternStates: { ...kp.patternStates, [next.id]: snap },
+                updatedAt: next.updatedAt,
+              };
+            });
+            setStoredKnittingProjects(user.id, nextKps);
+            return nextKps;
+          });
+        }
         return prev.map((p) => (p.id === next.id ? next : p));
       });
       setDirtyRevision((r) => r + 1);
@@ -577,7 +723,27 @@ export default function App() {
     setActiveNoteId(null);
     setIsCalibratingBox(false);
 
-    setActivePatternOnServer(id).catch(() => {});
+    const kpId = activeKnittingProjectIdRef.current;
+    if (kpId) {
+      const currentKp = knittingProjects.find((kp) => kp.id === kpId);
+      const nextPatternIds =
+        currentKp && !currentKp.patternIds.includes(id)
+          ? [...currentKp.patternIds, id]
+          : currentKp?.patternIds;
+      updateKnittingProjectOnServer(kpId, {
+        activePatternId: id,
+        ...(nextPatternIds ? { patternIds: nextPatternIds } : {}),
+      })
+        .then((savedKp) => {
+          setKnittingProjects((prev) =>
+            prev.map((kp) => (kp.id === savedKp.id ? savedKp : kp))
+          );
+        })
+        .catch(() => {});
+    } else {
+      setActivePatternOnServer(id).catch(() => {});
+    }
+
     const target = projects.find((p) => p.id === id);
     if (target && target.fileData.byteLength === 0) {
       ensureBinaryLoaded(user.id, target).catch((err) => {
@@ -598,7 +764,8 @@ export default function App() {
           if (p.currentPage === clampedPage) return p;
           pageUpdated = true;
           const updated = { ...p, currentPage: clampedPage, updatedAt: Date.now() };
-          if (user) {
+          if (user && !activeKnittingProjectIdRef.current) {
+            personalStatesRef.current[updated.id] = toPatternSnapshot(updated);
             cacheProjectForUser(user.id, updated).catch(() => {});
           }
           return updated;
@@ -610,7 +777,7 @@ export default function App() {
     }
   };
 
-  const handleUploadFile = async (file: File) => {
+  const handleUploadFile = async (file: File, folderId?: string | null) => {
     const user = currentUserRef.current;
     if (!user) {
       throw new Error('You must be signed in to upload patterns.');
@@ -650,6 +817,7 @@ export default function App() {
       cursor: initialCursor,
       counters: initialCounters,
       notes: [],
+      folderId: folderId ?? null,
     });
 
     const newProject: PatternProject = {
@@ -658,6 +826,7 @@ export default function App() {
     };
 
     await cacheProjectForUser(user.id, newProject);
+    personalStatesRef.current[newProject.id] = toPatternSnapshot(newProject);
     setProjects((prev) => [newProject, ...prev]);
     setActiveProjectId(newProject.id);
     setStoredActiveProjectId(user.id, newProject.id);
@@ -1084,16 +1253,35 @@ export default function App() {
     showToast(`Created "${newProject.name}" from captured region.`);
   };
 
-  const handleSetPinnedPatterns = useCallback((nextIds: string[]) => {
-    const user = currentUserRef.current;
-    if (!user) return;
-    const uniqueIds = Array.from(new Set(nextIds));
-    setPinnedPatternIds(uniqueIds);
-    setStoredPinnedPatternIds(user.id, uniqueIds);
-    setPinnedPatternsOnServer(uniqueIds).catch(() => {
-      showToast('Saved quick-switch bar locally; server sync will retry.', 'error');
-    });
-  }, [showToast]);
+  const handleSetPinnedPatterns = useCallback(
+    (nextIds: string[]) => {
+      const user = currentUserRef.current;
+      if (!user) return;
+      const uniqueIds = Array.from(new Set(nextIds));
+      setPinnedPatternIds(uniqueIds);
+
+      const kpId = activeKnittingProjectIdRef.current;
+      if (kpId) {
+        setKnittingProjects((prev) => {
+          const nextKps = prev.map((kp) =>
+            kp.id === kpId ? { ...kp, pinnedPatternIds: uniqueIds, updatedAt: Date.now() } : kp
+          );
+          setStoredKnittingProjects(user.id, nextKps);
+          return nextKps;
+        });
+        updateKnittingProjectOnServer(kpId, { pinnedPatternIds: uniqueIds }).catch(() => {
+          showToast('Saved project toolbar locally; server sync will retry.', 'error');
+        });
+      } else {
+        personalPinnedRef.current = uniqueIds;
+        setStoredPinnedPatternIds(user.id, uniqueIds);
+        setPinnedPatternsOnServer(uniqueIds).catch(() => {
+          showToast('Saved quick-switch bar locally; server sync will retry.', 'error');
+        });
+      }
+    },
+    [showToast]
+  );
 
   const handleTogglePinPattern = useCallback(
     (id: string) => {
@@ -1104,6 +1292,405 @@ export default function App() {
     },
     [handleSetPinnedPatterns, pinnedPatternIds]
   );
+
+  // Folder Organization Handlers
+  const handleCreateFolder = async (name: string, parentId: string | null) => {
+    const user = currentUserRef.current;
+    if (!user) return;
+    const created = await createLibraryFolderOnServer(name, parentId);
+    setFolders((prev) => {
+      const next = [...prev, created];
+      setStoredLibraryFolders(user.id, next);
+      return next;
+    });
+    showToast(`Created folder "${created.name}".`);
+  };
+
+  const handleRenameFolder = async (folderId: string, name: string) => {
+    const user = currentUserRef.current;
+    if (!user) return;
+    const updated = await updateLibraryFolderOnServer(folderId, { name });
+    if (!updated) return;
+    setFolders((prev) => {
+      const next = prev.map((f) => (f.id === folderId ? updated : f));
+      setStoredLibraryFolders(user.id, next);
+      return next;
+    });
+  };
+
+  const handleDeleteFolder = async (folderId: string) => {
+    const user = currentUserRef.current;
+    if (!user) return;
+    await deleteLibraryFolderOnServer(folderId);
+    setFolders((prev) => {
+      const remaining = prev.filter((f) => f.id !== folderId && f.parentId !== folderId);
+      setStoredLibraryFolders(user.id, remaining);
+      return remaining;
+    });
+    setProjects((prev) =>
+      prev.map((p) => (p.folderId === folderId ? { ...p, folderId: null } : p))
+    );
+    showToast('Folder removed; patterns moved to Unfiled.');
+  };
+
+  const handleMovePatternToFolder = async (patternId: string, folderId: string | null) => {
+    const user = currentUserRef.current;
+    if (!user) return;
+    const assignedFolderId = await assignPatternFolderOnServer(patternId, folderId);
+    setProjects((prev) =>
+      prev.map((p) => {
+        if (p.id !== patternId) return p;
+        const updated = { ...p, folderId: assignedFolderId };
+        if (!activeKnittingProjectIdRef.current) {
+          cacheProjectForUser(user.id, updated).catch(() => {});
+        }
+        return updated;
+      })
+    );
+  };
+
+  // Multi-Pattern Knitting Project Handlers
+  const handleSelectKnittingProject = async (targetKpId: string | null) => {
+    const user = currentUserRef.current;
+    if (!user) return;
+    await syncPendingNow();
+
+    const accessibleIds = new Set(projects.map((p) => p.id));
+    if (targetKpId === null) {
+      setActiveKnittingProjectId(null);
+      setStoredActiveKnittingProjectId(user.id, null);
+      setActiveKnittingProjectOnServer(null).catch(() => {});
+
+      const restoredPinned = personalPinnedRef.current.filter((entry) => {
+        const parsed = parsePinnedEntry(entry);
+        return Boolean(parsed && accessibleIds.has(parsed.patternId));
+      });
+      setPinnedPatternIds(restoredPinned);
+
+      setProjects((prev) =>
+        prev.map((p) => {
+          const snap = personalStatesRef.current[p.id];
+          if (!snap) return p;
+          return {
+            ...p,
+            currentPage: snap.currentPage,
+            cursor: normalizeCursor(snap.cursor),
+            counters: normalizeCounters(snap.counters),
+            notes: Array.isArray(snap.notes) ? snap.notes : [],
+            updatedAt: snap.updatedAt,
+          };
+        })
+      );
+      showToast('Switched to Personal Workspace.');
+      return;
+    }
+
+    const targetKp = knittingProjects.find((kp) => kp.id === targetKpId);
+    if (!targetKp) return;
+
+    setActiveKnittingProjectId(targetKp.id);
+    setStoredActiveKnittingProjectId(user.id, targetKp.id);
+    setActiveKnittingProjectOnServer(targetKp.id).catch(() => {});
+
+    const nextPins = targetKp.pinnedPatternIds.filter((entry) => {
+      const parsed = parsePinnedEntry(entry);
+      return Boolean(parsed && accessibleIds.has(parsed.patternId));
+    });
+    setPinnedPatternIds(nextPins);
+
+    setProjects((prev) =>
+      prev.map((p) => {
+        const projSnap = targetKp.patternStates[p.id];
+        const fallbackSnap = personalStatesRef.current[p.id];
+        const snap = projSnap || fallbackSnap;
+        if (!snap) return p;
+        return {
+          ...p,
+          currentPage: snap.currentPage,
+          cursor: normalizeCursor(snap.cursor),
+          counters: normalizeCounters(snap.counters),
+          notes: Array.isArray(snap.notes) ? snap.notes : [],
+          updatedAt: snap.updatedAt,
+        };
+      })
+    );
+
+    const nextActivePatternId =
+      targetKp.activePatternId && accessibleIds.has(targetKp.activePatternId)
+        ? targetKp.activePatternId
+        : targetKp.patternIds.find((pid) => accessibleIds.has(pid)) || activeProjectId;
+
+    if (nextActivePatternId && nextActivePatternId !== activeProjectId) {
+      setActiveProjectId(nextActivePatternId);
+      setStoredActiveProjectId(user.id, nextActivePatternId);
+      const targetPat = projects.find((p) => p.id === nextActivePatternId);
+      if (targetPat && targetPat.fileData.byteLength === 0) {
+        ensureBinaryLoaded(user.id, targetPat).catch(() => {});
+      }
+    }
+    showToast(`Opened project "${targetKp.name}".`);
+  };
+
+  const handleCreateKnittingProject = async (payload: {
+    name: string;
+    patternIds: string[];
+    pinnedPatternIds: string[];
+    seedFromCurrentStates: boolean;
+  }) => {
+    const user = currentUserRef.current;
+    if (!user) return;
+    const seedStates: Record<string, ProjectPatternStateSnapshot> = {};
+    if (payload.seedFromCurrentStates) {
+      for (const pid of payload.patternIds) {
+        const proj = projects.find((p) => p.id === pid);
+        if (proj) {
+          seedStates[pid] = toPatternSnapshot(proj);
+        }
+      }
+    }
+
+    const created = await createKnittingProjectOnServer({
+      name: payload.name,
+      patternIds: payload.patternIds,
+      activePatternId: payload.patternIds[0] ?? activeProjectId ?? null,
+      pinnedPatternIds: payload.pinnedPatternIds,
+      patternStates: seedStates,
+    });
+
+    setKnittingProjects((prev) => {
+      const next = [created, ...prev];
+      setStoredKnittingProjects(user.id, next);
+      return next;
+    });
+
+    // Activate newly created project immediately
+    setActiveKnittingProjectId(created.id);
+    setStoredActiveKnittingProjectId(user.id, created.id);
+    setActiveKnittingProjectOnServer(created.id).catch(() => {});
+    setPinnedPatternIds(created.pinnedPatternIds);
+    if (created.activePatternId && created.activePatternId !== activeProjectId) {
+      setActiveProjectId(created.activePatternId);
+      setStoredActiveProjectId(user.id, created.activePatternId);
+      const pat = projects.find((p) => p.id === created.activePatternId);
+      if (pat && pat.fileData.byteLength === 0) {
+        ensureBinaryLoaded(user.id, pat).catch(() => {});
+      }
+    }
+    showToast(`Created project "${created.name}".`);
+  };
+
+  const handleUpdateKnittingProject = async (
+    kpId: string,
+    patch: {
+      name?: string;
+      patternIds?: string[];
+      pinnedPatternIds?: string[];
+    }
+  ) => {
+    const user = currentUserRef.current;
+    if (!user) return;
+    const updated = await updateKnittingProjectOnServer(kpId, patch);
+    setKnittingProjects((prev) => {
+      const next = prev.map((kp) => (kp.id === kpId ? updated : kp));
+      setStoredKnittingProjects(user.id, next);
+      return next;
+    });
+    if (activeKnittingProjectIdRef.current === kpId && patch.pinnedPatternIds) {
+      setPinnedPatternIds(updated.pinnedPatternIds);
+    }
+  };
+
+  const handleDeleteKnittingProject = async (kpId: string) => {
+    const user = currentUserRef.current;
+    if (!user) return;
+    await deleteKnittingProjectOnServer(kpId);
+    setKnittingProjects((prev) => {
+      const remaining = prev.filter((kp) => kp.id !== kpId);
+      setStoredKnittingProjects(user.id, remaining);
+      return remaining;
+    });
+    if (activeKnittingProjectIdRef.current === kpId) {
+      await handleSelectKnittingProject(null);
+    }
+    showToast('Deleted knitting project.');
+  };
+
+  const handleTogglePatternInActiveKnittingProject = async (patternId: string) => {
+    if (!activeKnittingProject) return;
+    const exists = activeKnittingProject.patternIds.includes(patternId);
+    const nextIds = exists
+      ? activeKnittingProject.patternIds.filter((id) => id !== patternId)
+      : [...activeKnittingProject.patternIds, patternId];
+    const nextPinned = exists
+      ? activeKnittingProject.pinnedPatternIds.filter((entry) => {
+          const parsed = parsePinnedEntry(entry);
+          return !parsed || parsed.patternId !== patternId;
+        })
+      : activeKnittingProject.pinnedPatternIds;
+    await handleUpdateKnittingProject(activeKnittingProject.id, {
+      patternIds: nextIds,
+      pinnedPatternIds: nextPinned,
+    });
+  };
+
+  // Copy & Paste Region Handlers
+  const handleCopyClipFromCapture = useCallback(
+    (
+      sourceProject: PatternProject,
+      payload: {
+        sourcePageNumber: number;
+        fileData: ArrayBuffer;
+        width: number;
+        height: number;
+      }
+    ) => {
+      const blob = new Blob([payload.fileData], { type: 'image/png' });
+      const previewUrl = URL.createObjectURL(blob);
+      setCopiedClip((prev) => {
+        if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+        return {
+          id: createId(),
+          sourcePatternId: sourceProject.id,
+          sourcePatternName: sourceProject.name,
+          sourcePageNumber: payload.sourcePageNumber,
+          mimeType: 'image/png',
+          fileData: payload.fileData,
+          previewUrl,
+          width: payload.width,
+          height: payload.height,
+          createdAt: Date.now(),
+        };
+      });
+      setCropModalTarget(null);
+      showToast(`Copied clip from "${sourceProject.name}" — open any pattern to paste.`);
+    },
+    [showToast]
+  );
+
+  const handleClearCopiedClip = useCallback(() => {
+    setCopiedClip((prev) => {
+      if (prev?.previewUrl) URL.revokeObjectURL(prev.previewUrl);
+      return null;
+    });
+  }, []);
+
+  const handleApplyPastedClip = async (placement: ClipPlacementRect, saveAsCopy: boolean) => {
+    const user = currentUserRef.current;
+    if (!user || !activeProject || !copiedClip) return;
+
+    const targetWithBinary =
+      activeProject.fileData.byteLength > 0
+        ? activeProject
+        : await ensureBinaryLoaded(user.id, activeProject);
+
+    const composited = await compositeClipOntoPattern(targetWithBinary, copiedClip, placement);
+    const nextCursor = normalizeCursor({
+      ...targetWithBinary.cursor,
+      ...composited.transformedCursor,
+    });
+    const nextNotes = composited.transformedNotes;
+
+    if (!saveAsCopy && targetWithBinary.isOwner !== false) {
+      const res = await updatePatternFileOnServer(targetWithBinary.id, {
+        fileData: composited.fileData,
+        mimeType: composited.mimeType,
+        pageCount: composited.pageCount,
+      });
+
+      const updated: PatternProject = {
+        ...targetWithBinary,
+        fileData: composited.fileData,
+        mimeType: res.mimeType,
+        pageCount: res.pageCount,
+        hasGridData: res.hasGridData,
+        gridData: res.hasGridData ? targetWithBinary.gridData : null,
+        cursor: nextCursor,
+        notes: nextNotes,
+        updatedAt: Date.now(),
+      };
+
+      setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      const snap = toPatternSnapshot(updated);
+      if (!activeKnittingProjectIdRef.current) {
+        personalStatesRef.current[updated.id] = snap;
+        await cacheProjectForUser(user.id, updated);
+      } else {
+        const kpId = activeKnittingProjectIdRef.current;
+        setKnittingProjects((prev) => {
+          const nextKps = prev.map((kp) =>
+            kp.id === kpId
+              ? {
+                  ...kp,
+                  patternStates: { ...kp.patternStates, [updated.id]: snap },
+                  updatedAt: updated.updatedAt,
+                }
+              : kp
+          );
+          setStoredKnittingProjects(user.id, nextKps);
+          return nextKps;
+        });
+      }
+      setDirtyRevision((r) => r + 1);
+      handleClearCopiedClip();
+      showToast(
+        composited.expanded
+          ? 'Pasted clip and automatically expanded page canvas.'
+          : 'Pasted clip onto pattern.'
+      );
+      return;
+    }
+
+    const copyName = `${targetWithBinary.name} (Pasted)`.slice(0, 120);
+    const serverMeta = await uploadPatternToServer({
+      name: copyName,
+      sourceType: targetWithBinary.sourceType,
+      mimeType: composited.mimeType,
+      pageCount: composited.pageCount,
+      fileData: composited.fileData,
+      currentPage: targetWithBinary.currentPage,
+      cursor: nextCursor,
+      counters: targetWithBinary.counters,
+      notes: nextNotes,
+      folderId: targetWithBinary.folderId ?? null,
+    });
+
+    const newProject: PatternProject = {
+      ...mergeSummaryWithCache(serverMeta, undefined),
+      fileData: composited.fileData,
+    };
+
+    await cacheProjectForUser(user.id, newProject);
+    personalStatesRef.current[newProject.id] = toPatternSnapshot(newProject);
+    setProjects((prev) => [newProject, ...prev]);
+
+    const kpId = activeKnittingProjectIdRef.current;
+    if (kpId) {
+      const currentKp = knittingProjects.find((kp) => kp.id === kpId);
+      if (currentKp) {
+        updateKnittingProjectOnServer(kpId, {
+          patternIds: [...currentKp.patternIds, newProject.id],
+          activePatternId: newProject.id,
+        })
+          .then((savedKp) => {
+            setKnittingProjects((prev) =>
+              prev.map((kp) => (kp.id === savedKp.id ? savedKp : kp))
+            );
+          })
+          .catch(() => {});
+      }
+    }
+
+    setActiveProjectId(newProject.id);
+    setStoredActiveProjectId(user.id, newProject.id);
+    setActivePatternOnServer(newProject.id).catch(() => {});
+    handleClearCopiedClip();
+    markSynced();
+    showToast(
+      composited.expanded
+        ? `Saved "${newProject.name}" with expanded page size.`
+        : `Saved "${newProject.name}" to your library.`
+    );
+  };
 
   const handleSavePdfPageThumbnail = async (
     projectId: string,
@@ -1196,8 +1783,14 @@ export default function App() {
     await syncPendingNow();
     await logoutAccount();
     prefsHydratedUserIdRef.current = null;
+    personalStatesRef.current = {};
+    personalPinnedRef.current = [];
+    handleClearCopiedClip();
     setCurrentUser(null);
     setProjects([]);
+    setFolders([]);
+    setKnittingProjects([]);
+    setActiveKnittingProjectId(null);
     setActiveProjectId('');
     setPinnedPatternIds([]);
     setActiveNoteId(null);
@@ -1212,6 +1805,7 @@ export default function App() {
     setRightRailMode('split');
     setIsAccountOpen(false);
     setIsLibraryOpen(false);
+    setIsProjectsOpen(false);
     if (window.location.pathname !== '/') {
       window.history.replaceState({}, '', '/');
       setRoutePath('/');
@@ -1380,7 +1974,7 @@ export default function App() {
     setIsExportModalOpen(true);
   };
 
-  const handleConfirmExportPdf = async (fileName: string) => {
+  const handleConfirmExportPdf = async (fileName: string, options: PdfExportOptions) => {
     if (!activeProject || isExporting) return;
     setIsExporting(true);
     try {
@@ -1388,7 +1982,7 @@ export default function App() {
         activeProject.fileData.byteLength > 0 || !currentUser
           ? activeProject
           : await ensureBinaryLoaded(currentUser.id, activeProject);
-      const savedName = await exportAnnotatedPdf(target, fileName);
+      const savedName = await exportAnnotatedPdf(target, fileName, options);
       setIsExportModalOpen(false);
       showToast(`Saved ${savedName} with side margin notes.`);
     } catch (err) {
@@ -1529,6 +2123,7 @@ export default function App() {
       {!focusMode && (
         <WorkspaceHeader
           activeProjectName={activeProject.name}
+          activeKnittingProjectName={activeKnittingProject?.name ?? null}
           currentUser={currentUser}
           theme={theme}
           uiScale={uiScale}
@@ -1536,6 +2131,7 @@ export default function App() {
           isExporting={isExporting}
           onChangeUiScale={setUiScale}
           onToggleFocusMode={handleToggleFocusMode}
+          onOpenProjects={() => setIsProjectsOpen(true)}
           onOpenLibrary={() => setIsLibraryOpen(true)}
           onImportFile={() => quickUploadRef.current?.click()}
           onOpenGridBuilder={() => {
@@ -1593,6 +2189,8 @@ export default function App() {
               }
               patternName={activeProject.name}
               focusMode={focusMode}
+              copiedClip={copiedClip}
+              canOverwriteTargetFile={activeProject.isOwner !== false}
               onToggleFocusMode={handleToggleFocusMode}
               onToggleNoteMarkers={() => setShowNoteMarkers((v) => !v)}
               onTogglePinCurrentPage={
@@ -1616,6 +2214,8 @@ export default function App() {
                   );
                 });
               }}
+              onApplyPastedClip={handleApplyPastedClip}
+              onClearCopiedClip={handleClearCopiedClip}
               onCalibratingBoxChange={setIsCalibratingBox}
               onPageCountDetected={handlePageCountDetected}
               onPageChange={handlePageChange}
@@ -2102,6 +2702,8 @@ export default function App() {
         projects={projects}
         activeProjectId={activeProject.id}
         pinnedPatternIds={pinnedPatternIds}
+        folders={folders}
+        activeKnittingProject={activeKnittingProject}
         onClose={() => setIsLibraryOpen(false)}
         onSelectProject={handleSelectProject}
         onUploadFile={handleUploadFile}
@@ -2119,9 +2721,29 @@ export default function App() {
         onUpdateThumbnail={handleUpdateThumbnail}
         onTogglePinPattern={handleTogglePinPattern}
         onSetPinnedPatterns={handleSetPinnedPatterns}
+        onCreateFolder={handleCreateFolder}
+        onRenameFolder={handleRenameFolder}
+        onDeleteFolder={handleDeleteFolder}
+        onMovePatternToFolder={handleMovePatternToFolder}
+        onTogglePatternInKnittingProject={
+          activeKnittingProject ? handleTogglePatternInActiveKnittingProject : undefined
+        }
         onOpenAccount={() => setIsAccountOpen(true)}
         onOpenAdmin={() => void navigateTo('/admin')}
         onLogout={handleLogout}
+      />
+
+      {/* Multi-Pattern Knitting Projects Modal */}
+      <ProjectsModal
+        isOpen={isProjectsOpen}
+        knittingProjects={knittingProjects}
+        activeKnittingProjectId={activeKnittingProjectId}
+        patterns={projects}
+        onClose={() => setIsProjectsOpen(false)}
+        onSelectKnittingProject={handleSelectKnittingProject}
+        onCreateKnittingProject={handleCreateKnittingProject}
+        onUpdateKnittingProject={handleUpdateKnittingProject}
+        onDeleteKnittingProject={handleDeleteKnittingProject}
       />
 
       {/* Custom Grid Knitting Pattern Builder */}
@@ -2177,6 +2799,10 @@ export default function App() {
               );
             }}
             onCreatePatternFromCapture={handleCreatePatternFromCapture}
+            onCopyClipFromCapture={(payload) => {
+              if (!cropProject) return;
+              handleCopyClipFromCapture(cropProject, payload);
+            }}
           />
         );
       })()}
