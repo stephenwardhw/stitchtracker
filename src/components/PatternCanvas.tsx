@@ -497,6 +497,8 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
   const cropW = activeDisplayCrop?.widthPercent ?? 100;
   const cropH = activeDisplayCrop?.heightPercent ?? 100;
   const cropRotDeg = activeDisplayCrop?.rotationDeg ?? 0;
+  const cropDewarp = activeDisplayCrop?.dewarp ?? null;
+  const cropDewarpKey = cropDewarp ? JSON.stringify(cropDewarp) : '';
   const hasActiveCrop = isCropActive(activeDisplayCrop);
 
   useEffect(() => {
@@ -515,6 +517,7 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
         widthPercent: cropW,
         heightPercent: cropH,
         rotationDeg: cropRotDeg,
+        dewarp: cropDewarp,
       })
         .then(({ url }) => {
           if (cancelled) {
@@ -542,7 +545,19 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
         URL.revokeObjectURL(activeObjectUrl);
       }
     };
-  }, [projectId, sourceType, mimeType, fileData, hasActiveCrop, cropX, cropY, cropW, cropH, cropRotDeg]);
+  }, [
+    projectId,
+    sourceType,
+    mimeType,
+    fileData,
+    hasActiveCrop,
+    cropX,
+    cropY,
+    cropW,
+    cropH,
+    cropRotDeg,
+    cropDewarpKey,
+  ]);
 
   // Load PDF document when sourceType === 'pdf'
   useEffect(() => {

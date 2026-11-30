@@ -1,4 +1,5 @@
 import type { ImageCropRect } from '../types/pattern';
+import { dewarpSourceToCanvas, isDewarpActive } from './dewarp';
 
 function canvasToThumbnailDataUrl(canvas: HTMLCanvasElement): string {
   const webp = canvas.toDataURL('image/webp', 0.86);
@@ -26,6 +27,7 @@ export function isCropActive(crop?: ImageCropRect | null): boolean {
   const rot = crop.rotationDeg ?? 0;
   return !(
     Math.abs(rot) < 0.05 &&
+    !isDewarpActive(crop.dewarp) &&
     crop.xPercent <= 0.15 &&
     crop.yPercent <= 0.15 &&
     crop.widthPercent >= 99.7 &&
@@ -50,7 +52,7 @@ function renderRotatedSource(
   img: HTMLImageElement | HTMLCanvasElement,
   rotationDeg: number,
   maxDim = 4096
-): { source: CanvasImageSource; width: number; height: number } {
+): { source: HTMLImageElement | HTMLCanvasElement; width: number; height: number } {
   const { width: natW, height: natH } = getSourceDimensions(img);
   const clampedRot = Math.max(-45, Math.min(45, Number.isFinite(rotationDeg) ? rotationDeg : 0));
   if (Math.abs(clampedRot) < 0.05) {
@@ -96,7 +98,14 @@ export function cropCanvasToCanvas(
   maxDim = 4096
 ): { width: number; height: number } {
   const rotated = renderRotatedSource(sourceCanvas, crop.rotationDeg ?? 0, maxDim);
-  const { sx, sy, sw, sh } = resolveCropPixels(rotated.width, rotated.height, crop);
+  const dewarped = dewarpSourceToCanvas(
+    rotated.source,
+    rotated.width,
+    rotated.height,
+    crop.dewarp,
+    maxDim
+  );
+  const { sx, sy, sw, sh } = resolveCropPixels(dewarped.width, dewarped.height, crop);
   const limitScale = Math.min(1, maxDim / Math.max(sw, sh));
   const outW = Math.max(1, Math.round(sw * limitScale));
   const outH = Math.max(1, Math.round(sh * limitScale));
@@ -107,7 +116,7 @@ export function cropCanvasToCanvas(
   if (ctx) {
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, outW, outH);
-    ctx.drawImage(rotated.source, sx, sy, sw, sh, 0, 0, outW, outH);
+    ctx.drawImage(dewarped.source, sx, sy, sw, sh, 0, 0, outW, outH);
   }
   return { width: outW, height: outH };
 }
@@ -184,7 +193,14 @@ export async function cropImageBufferToThumbnailDataUrl(
   try {
     const img = await decodeImageFromUrl(objectUrl, 'Unable to decode pattern image.');
     const rotated = renderRotatedSource(img, crop.rotationDeg ?? 0);
-    const { sx, sy, sw, sh } = resolveCropPixels(rotated.width, rotated.height, crop);
+    const dewarped = dewarpSourceToCanvas(
+      rotated.source,
+      rotated.width,
+      rotated.height,
+      crop.dewarp,
+      2048
+    );
+    const { sx, sy, sw, sh } = resolveCropPixels(dewarped.width, dewarped.height, crop);
 
     const canvas = document.createElement('canvas');
     canvas.width = size;
@@ -203,7 +219,7 @@ export async function cropImageBufferToThumbnailDataUrl(
 
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, size, size);
-    ctx.drawImage(rotated.source, sx, sy, sw, sh, dx, dy, drawW, drawH);
+    ctx.drawImage(dewarped.source, sx, sy, sw, sh, dx, dy, drawW, drawH);
 
     return canvasToThumbnailDataUrl(canvas);
   } finally {
@@ -222,7 +238,14 @@ export async function cropImageBufferToCanvas(
   try {
     const img = await decodeImageFromUrl(objectUrl, 'Unable to decode pattern image.');
     const rotated = renderRotatedSource(img, crop?.rotationDeg ?? 0, maxDim);
-    const { sx, sy, sw, sh } = resolveCropPixels(rotated.width, rotated.height, crop);
+    const dewarped = dewarpSourceToCanvas(
+      rotated.source,
+      rotated.width,
+      rotated.height,
+      crop?.dewarp,
+      maxDim
+    );
+    const { sx, sy, sw, sh } = resolveCropPixels(dewarped.width, dewarped.height, crop);
 
     const limitScale = Math.min(1, maxDim / Math.max(sw, sh));
     const outW = Math.max(1, Math.round(sw * limitScale));
@@ -238,7 +261,7 @@ export async function cropImageBufferToCanvas(
 
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, outW, outH);
-    ctx.drawImage(rotated.source, sx, sy, sw, sh, 0, 0, outW, outH);
+    ctx.drawImage(dewarped.source, sx, sy, sw, sh, 0, 0, outW, outH);
 
     return { canvas, width: outW, height: outH };
   } finally {

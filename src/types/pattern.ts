@@ -6,12 +6,29 @@ export type CounterSurfaceColor = ExtraCounterColor | 'slate';
 export type CounterBgOpacity = 15 | 35 | 65 | 90;
 export type TapCountDirection = 'up' | 'down';
 
+export interface BookDewarpPoint {
+  x: number;
+  y: number;
+}
+
+export interface BookDewarpConfig {
+  tl: BookDewarpPoint;
+  tr: BookDewarpPoint;
+  br: BookDewarpPoint;
+  bl: BookDewarpPoint;
+  topCurve: number;
+  bottomCurve: number;
+  leftCurve: number;
+  rightCurve: number;
+}
+
 export interface ImageCropRect {
   xPercent: number;
   yPercent: number;
   widthPercent: number;
   heightPercent: number;
   rotationDeg?: number;
+  dewarp?: BookDewarpConfig | null;
 }
 
 export interface PlacePinState {

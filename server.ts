@@ -5,6 +5,8 @@ import http from 'http';
 import path from 'path';
 import type { NextFunction, Request, Response } from 'express';
 import type {
+  BookDewarpConfig,
+  BookDewarpPoint,
   CounterBgOpacity,
   CounterState,
   CounterSurfaceColor,
@@ -292,6 +294,46 @@ function clampNum(val: unknown, min: number, max: number, fallback: number): num
   return Math.max(min, Math.min(max, val));
 }
 
+function sanitizeDewarpPoint(raw: unknown, fallback: BookDewarpPoint): BookDewarpPoint {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ...fallback };
+  }
+  const pt = raw as Partial<BookDewarpPoint>;
+  return {
+    x: Number(clampNum(pt.x, 0, 100, fallback.x).toFixed(2)),
+    y: Number(clampNum(pt.y, 0, 100, fallback.y).toFixed(2)),
+  };
+}
+
+function sanitizeBookDewarp(raw: unknown): BookDewarpConfig | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Partial<BookDewarpConfig>;
+  const tl = sanitizeDewarpPoint(obj.tl, { x: 0, y: 0 });
+  const tr = sanitizeDewarpPoint(obj.tr, { x: 100, y: 0 });
+  const br = sanitizeDewarpPoint(obj.br, { x: 100, y: 100 });
+  const bl = sanitizeDewarpPoint(obj.bl, { x: 0, y: 100 });
+  const topCurve = Number(clampNum(obj.topCurve, -30, 30, 0).toFixed(2));
+  const bottomCurve = Number(clampNum(obj.bottomCurve, -30, 30, 0).toFixed(2));
+  const leftCurve = Number(clampNum(obj.leftCurve, -30, 30, 0).toFixed(2));
+  const rightCurve = Number(clampNum(obj.rightCurve, -30, 30, 0).toFixed(2));
+  const eps = 0.15;
+  const isIdentity =
+    Math.abs(tl.x) <= eps &&
+    Math.abs(tl.y) <= eps &&
+    Math.abs(tr.x - 100) <= eps &&
+    Math.abs(tr.y) <= eps &&
+    Math.abs(br.x - 100) <= eps &&
+    Math.abs(br.y - 100) <= eps &&
+    Math.abs(bl.x) <= eps &&
+    Math.abs(bl.y - 100) <= eps &&
+    Math.abs(topCurve) <= eps &&
+    Math.abs(bottomCurve) <= eps &&
+    Math.abs(leftCurve) <= eps &&
+    Math.abs(rightCurve) <= eps;
+  if (isIdentity) return null;
+  return { tl, tr, br, bl, topCurve, bottomCurve, leftCurve, rightCurve };
+}
+
 function sanitizeImageCrop(
   raw: unknown,
   fallback: ImageCropRect | null | undefined
@@ -305,13 +347,22 @@ function sanitizeImageCrop(
   const widthPercent = Number(clampNum(obj.widthPercent, 5, 100 - xPercent, 100 - xPercent).toFixed(2));
   const heightPercent = Number(clampNum(obj.heightPercent, 5, 100 - yPercent, 100 - yPercent).toFixed(2));
   const rotationDeg = Number(clampNum(obj.rotationDeg, -45, 45, 0).toFixed(2));
+  const dewarp = sanitizeBookDewarp(obj.dewarp);
   const hasRotation = Math.abs(rotationDeg) >= 0.05;
-  if (!hasRotation && xPercent <= 0.1 && yPercent <= 0.1 && widthPercent >= 99.8 && heightPercent >= 99.8) {
+  if (
+    !hasRotation &&
+    !dewarp &&
+    xPercent <= 0.1 &&
+    yPercent <= 0.1 &&
+    widthPercent >= 99.8 &&
+    heightPercent >= 99.8
+  ) {
     return null;
   }
-  return hasRotation
-    ? { xPercent, yPercent, widthPercent, heightPercent, rotationDeg }
-    : { xPercent, yPercent, widthPercent, heightPercent };
+  const out: ImageCropRect = { xPercent, yPercent, widthPercent, heightPercent };
+  if (hasRotation) out.rotationDeg = rotationDeg;
+  if (dewarp) out.dewarp = dewarp;
+  return out;
 }
 
 function sanitizePageCrops(

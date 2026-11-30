@@ -44,9 +44,9 @@ const TUTORIAL_STEPS: TutorialStep[] = [
           'Click Create Grid to build a custom stitch grid, upload knitting images or pick symbols, paint cells by clicking or dragging, and choose Private or Public visibility. Reopen owned grid charts anytime via Edit Grid.',
       },
       {
-        heading: 'Crop, Capture, Copy & Paste Across Patterns',
+        heading: 'Crop, Book Dewarp, Capture & Copy Across Patterns',
         detail:
-          'Click Crop to trim borders or level tilted charts horizontally. Click Capture / Copy to either save a cropped region as a new pattern OR Copy Clip, then switch to another pattern and drag/resize to paste it—the canvas expands automatically if placed beyond existing margins!',
+          'Click Crop to trim borders, level tilted charts horizontally, or choose Book Dewarp to flatten curved and perspective-skewed book scans using 4 corners and edge curves. Click Capture / Copy to either save a cropped region as a new pattern OR Copy Clip, then paste onto another pattern.',
       },
       {
         heading: 'Drawing Pen, Eraser, Drop Pin & Focus Mode',

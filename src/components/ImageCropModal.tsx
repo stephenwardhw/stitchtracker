@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  BookOpen,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -18,7 +19,12 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
-import type { ImageCropRect, PatternSourceType } from '../types/pattern';
+import type { BookDewarpConfig, ImageCropRect, PatternSourceType } from '../types/pattern';
+import {
+  cloneBookDewarp,
+  evaluateDewarpGridPoint,
+  isDewarpActive,
+} from '../utils/dewarp';
 import { renderPdfPageToPngBuffer } from '../utils/pdfRender';
 import {
   cropImageBufferToBlobUrl,
@@ -27,7 +33,23 @@ import {
 } from '../utils/thumbnail';
 
 export type ImageCropMode = 'display' | 'thumbnail' | 'capture';
-type DisplayTool = 'crop' | 'straighten';
+type DisplayTool = 'crop' | 'straighten' | 'dewarp';
+type DewarpHandle =
+  | 'tl'
+  | 'tr'
+  | 'br'
+  | 'bl'
+  | 'topCurve'
+  | 'bottomCurve'
+  | 'leftCurve'
+  | 'rightCurve';
+
+interface DewarpDragSession {
+  handle: DewarpHandle;
+  startPct: { x: number; y: number };
+  startDewarp: BookDewarpConfig;
+  startRect: ImageCropRect;
+}
 
 export interface CapturePatternPayload {
   name: string;
@@ -116,11 +138,82 @@ function round2(v: number): number {
 function isEssentiallyFullRect(rect: ImageCropRect): boolean {
   return (
     Math.abs(rect.rotationDeg ?? 0) < 0.05 &&
+    !isDewarpActive(rect.dewarp) &&
     rect.xPercent <= 0.15 &&
     rect.yPercent <= 0.15 &&
     rect.widthPercent >= 99.7 &&
     rect.heightPercent >= 99.7
   );
+}
+
+function areDewarpsEqual(a?: BookDewarpConfig | null, b?: BookDewarpConfig | null): boolean {
+  const da = a && isDewarpActive(a) ? a : null;
+  const db = b && isDewarpActive(b) ? b : null;
+  if (!da && !db) return true;
+  if (!da || !db) return false;
+  const eps = 0.05;
+  return (
+    Math.abs(da.tl.x - db.tl.x) < eps &&
+    Math.abs(da.tl.y - db.tl.y) < eps &&
+    Math.abs(da.tr.x - db.tr.x) < eps &&
+    Math.abs(da.tr.y - db.tr.y) < eps &&
+    Math.abs(da.br.x - db.br.x) < eps &&
+    Math.abs(da.br.y - db.br.y) < eps &&
+    Math.abs(da.bl.x - db.bl.x) < eps &&
+    Math.abs(da.bl.y - db.bl.y) < eps &&
+    Math.abs(da.topCurve - db.topCurve) < eps &&
+    Math.abs(da.bottomCurve - db.bottomCurve) < eps &&
+    Math.abs(da.leftCurve - db.leftCurve) < eps &&
+    Math.abs(da.rightCurve - db.rightCurve) < eps
+  );
+}
+
+function buildDewarpMeshSvgData(dewarp: BookDewarpConfig) {
+  const steps = 16;
+  const sampleLine = (points: Array<{ x: number; y: number }>) =>
+    points.map((pt, idx) => `${idx === 0 ? 'M' : 'L'} ${pt.x.toFixed(2)} ${pt.y.toFixed(2)}`).join(' ');
+
+  const topPts: Array<{ x: number; y: number }> = [];
+  const rightPts: Array<{ x: number; y: number }> = [];
+  const bottomPts: Array<{ x: number; y: number }> = [];
+  const leftPts: Array<{ x: number; y: number }> = [];
+
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    topPts.push(evaluateDewarpGridPoint(dewarp, t, 0));
+    rightPts.push(evaluateDewarpGridPoint(dewarp, 1, t));
+    bottomPts.push(evaluateDewarpGridPoint(dewarp, 1 - t, 1));
+    leftPts.push(evaluateDewarpGridPoint(dewarp, 0, 1 - t));
+  }
+
+  const quadPath = [
+    sampleLine(topPts),
+    rightPts.slice(1).map((p) => `L ${p.x.toFixed(2)} ${p.y.toFixed(2)}`).join(' '),
+    bottomPts.slice(1).map((p) => `L ${p.x.toFixed(2)} ${p.y.toFixed(2)}`).join(' '),
+    leftPts.slice(1).map((p) => `L ${p.x.toFixed(2)} ${p.y.toFixed(2)}`).join(' '),
+    'Z',
+  ].join(' ');
+
+  const gridPaths: string[] = [];
+  for (const frac of [0.2, 0.4, 0.6, 0.8]) {
+    const hLine: Array<{ x: number; y: number }> = [];
+    const vLine: Array<{ x: number; y: number }> = [];
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      hLine.push(evaluateDewarpGridPoint(dewarp, t, frac));
+      vLine.push(evaluateDewarpGridPoint(dewarp, frac, t));
+    }
+    gridPaths.push(sampleLine(hLine), sampleLine(vLine));
+  }
+
+  return {
+    quadPath,
+    gridPaths,
+    topMid: evaluateDewarpGridPoint(dewarp, 0.5, 0),
+    bottomMid: evaluateDewarpGridPoint(dewarp, 0.5, 1),
+    leftMid: evaluateDewarpGridPoint(dewarp, 0, 0.5),
+    rightMid: evaluateDewarpGridPoint(dewarp, 1, 0.5),
+  };
 }
 
 function computeCenteredSquareRect(natW: number, natH: number, ratio = 0.65): ImageCropRect {
@@ -204,6 +297,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   const imgRef = useRef<HTMLImageElement>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement>(null);
   const dragSessionRef = useRef<DragSession | null>(null);
+  const dewarpDragRef = useRef<DewarpDragSession | null>(null);
   const horizonOriginRef = useRef<{ xPct: number; yPct: number } | null>(null);
   const undoStacksRef = useRef<Record<string, ImageCropRect[]>>({});
   const sliderStartRectRef = useRef<ImageCropRect | null>(null);
@@ -218,6 +312,9 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   const supportsStraighten = mode === 'display' || mode === 'capture';
   const rotationDeg =
     mode === 'capture' ? captureRect.rotationDeg ?? 0 : displayRect.rotationDeg ?? 0;
+  const activeDewarpRaw =
+    mode === 'capture' ? captureRect.dewarp ?? null : displayRect.dewarp ?? null;
+  const hasActiveDewarp = isDewarpActive(activeDewarpRaw);
 
   const undoKey = `${mode}:${sourceType === 'pdf' ? selectedPage : 1}`;
 
@@ -230,11 +327,16 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
       Math.abs(last.yPercent - rectSnapshot.yPercent) < 0.05 &&
       Math.abs(last.widthPercent - rectSnapshot.widthPercent) < 0.05 &&
       Math.abs(last.heightPercent - rectSnapshot.heightPercent) < 0.05 &&
-      Math.abs((last.rotationDeg ?? 0) - (rectSnapshot.rotationDeg ?? 0)) < 0.05
+      Math.abs((last.rotationDeg ?? 0) - (rectSnapshot.rotationDeg ?? 0)) < 0.05 &&
+      areDewarpsEqual(last.dewarp, rectSnapshot.dewarp)
     ) {
       return;
     }
-    stack.push({ ...rectSnapshot, rotationDeg: rectSnapshot.rotationDeg ?? 0 });
+    stack.push({
+      ...rectSnapshot,
+      rotationDeg: rectSnapshot.rotationDeg ?? 0,
+      dewarp: rectSnapshot.dewarp ? cloneBookDewarp(rectSnapshot.dewarp) : null,
+    });
     if (stack.length > 40) {
       stack.shift();
     }
@@ -385,9 +487,16 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     }
 
     const activeRot = supportsStraighten ? rotationDeg : 0;
+    // While actively editing the Book Dewarp grid, display the un-dewarped source so handles align directly to the scan;
+    // when back in Crop Box / Straighten / Thumbnail mode, show the flattened result if dewarp is active.
+    const shouldPreviewDewarp =
+      (!supportsStraighten || displayTool !== 'dewarp') &&
+      mode !== 'thumbnail' &&
+      isDewarpActive(activeDewarpRaw);
+    const activeDewarpForPreview = shouldPreviewDewarp ? activeDewarpRaw : null;
     let cancelled = false;
 
-    if (Math.abs(activeRot) < 0.05) {
+    if (Math.abs(activeRot) < 0.05 && !activeDewarpForPreview) {
       const blob = new Blob([activeBuffer], { type: activeMime || 'image/png' });
       const currentUrl = URL.createObjectURL(blob);
       replaceSourceUrl(currentUrl);
@@ -402,8 +511,9 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
             widthPercent: 100,
             heightPercent: 100,
             rotationDeg: activeRot,
+            dewarp: activeDewarpForPreview,
           },
-          2000
+          activeDewarpForPreview ? 1500 : 2000
         )
           .then(({ url }) => {
             if (cancelled) {
@@ -413,7 +523,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
             replaceSourceUrl(url);
           })
           .catch(() => {});
-      }, 40);
+      }, activeDewarpForPreview ? 50 : 40);
 
       return () => {
         cancelled = true;
@@ -424,7 +534,17 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, activeBuffer, activeMime, supportsStraighten, rotationDeg, replaceSourceUrl]);
+  }, [
+    isOpen,
+    activeBuffer,
+    activeMime,
+    supportsStraighten,
+    displayTool,
+    mode,
+    rotationDeg,
+    activeDewarpRaw,
+    replaceSourceUrl,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -475,7 +595,11 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     setUndoVersion((v) => v + 1);
     if (!previousRect) return;
 
-    const restored = { ...previousRect, rotationDeg: previousRect.rotationDeg ?? 0 };
+    const restored: ImageCropRect = {
+      ...previousRect,
+      rotationDeg: previousRect.rotationDeg ?? 0,
+      dewarp: previousRect.dewarp ? cloneBookDewarp(previousRect.dewarp) : null,
+    };
     if (mode === 'thumbnail') {
       setThumbRect(restored);
     } else if (mode === 'capture') {
@@ -770,6 +894,37 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     return { angleDeg: round2(angleDeg), lengthPx };
   };
 
+  const startDewarpDrag = (handle: DewarpHandle, e: React.PointerEvent<HTMLElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const wrap = stageWrapRef.current;
+    if (!wrap) return;
+    wrap.setPointerCapture(e.pointerId);
+    const startPct = getPointerPct(e.clientX, e.clientY);
+    dewarpDragRef.current = {
+      handle,
+      startPct,
+      startDewarp: cloneBookDewarp(activeDewarpRaw),
+      startRect: {
+        ...activeRect,
+        dewarp: activeDewarpRaw ? cloneBookDewarp(activeDewarpRaw) : null,
+      },
+    };
+  };
+
+  const applyDewarpUpdate = (nextDewarp: BookDewarpConfig | null) => {
+    const cleaned = nextDewarp && isDewarpActive(nextDewarp) ? nextDewarp : null;
+    const updater = (prev: ImageCropRect): ImageCropRect => ({
+      ...prev,
+      dewarp: cleaned,
+    });
+    if (mode === 'capture') {
+      setCaptureRect(updater);
+    } else {
+      setDisplayRect(updater);
+    }
+  };
+
   const startDrag = (handle: DragHandle, e: React.PointerEvent<HTMLElement>) => {
     e.preventDefault();
     e.stopPropagation();
@@ -777,6 +932,10 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     if (!wrap) return;
     wrap.setPointerCapture(e.pointerId);
     const originPct = getPointerPct(e.clientX, e.clientY);
+
+    if (supportsStraighten && displayTool === 'dewarp') {
+      return;
+    }
 
     if (supportsStraighten && displayTool === 'straighten') {
       horizonOriginRef.current = { xPct: originPct.x, yPct: originPct.y };
@@ -799,6 +958,36 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   };
 
   const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (supportsStraighten && displayTool === 'dewarp' && dewarpDragRef.current) {
+      const drag = dewarpDragRef.current;
+      const curPct = getPointerPct(e.clientX, e.clientY);
+      const dxPct = curPct.x - drag.startPct.x;
+      const dyPct = curPct.y - drag.startPct.y;
+      const next = cloneBookDewarp(drag.startDewarp);
+
+      if (drag.handle === 'tl' || drag.handle === 'tr' || drag.handle === 'br' || drag.handle === 'bl') {
+        next[drag.handle] = {
+          x: round2(clamp(curPct.x, 0, 100)),
+          y: round2(clamp(curPct.y, 0, 100)),
+        };
+      } else if (drag.handle === 'topCurve' || drag.handle === 'bottomCurve') {
+        const leftSpan = Math.hypot(next.bl.x - next.tl.x, next.bl.y - next.tl.y);
+        const rightSpan = Math.hypot(next.br.x - next.tr.x, next.br.y - next.tr.y);
+        const avgH = Math.max(15, (leftSpan + rightSpan) / 2);
+        const deltaCurve = (dyPct / avgH) * 100;
+        next[drag.handle] = round2(clamp(drag.startDewarp[drag.handle] + deltaCurve, -30, 30));
+      } else {
+        const topSpan = Math.hypot(next.tr.x - next.tl.x, next.tr.y - next.tl.y);
+        const bottomSpan = Math.hypot(next.br.x - next.bl.x, next.br.y - next.bl.y);
+        const avgW = Math.max(15, (topSpan + bottomSpan) / 2);
+        const deltaCurve = (dxPct / avgW) * 100;
+        next[drag.handle] = round2(clamp(drag.startDewarp[drag.handle] + deltaCurve, -30, 30));
+      }
+
+      applyDewarpUpdate(next);
+      return;
+    }
+
     if (supportsStraighten && displayTool === 'straighten' && horizonOriginRef.current) {
       const origin = { x: horizonOriginRef.current.xPct, y: horizonOriginRef.current.yPct };
       const curPct = getPointerPct(e.clientX, e.clientY);
@@ -842,12 +1031,27 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
               curPct
             ),
             rotationDeg: rotationDeg,
+            dewarp: activeDewarpRaw,
           };
 
     setActiveRect(nextRect);
   };
 
   const finishDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (dewarpDragRef.current) {
+      const finishedDewarp = dewarpDragRef.current;
+      dewarpDragRef.current = null;
+      try {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+      if (!areDewarpsEqual(finishedDewarp.startRect.dewarp, activeDewarpRaw)) {
+        pushUndoSnapshot(undoKey, finishedDewarp.startRect);
+      }
+      return;
+    }
+
     if (supportsStraighten && displayTool === 'straighten' && horizonOriginRef.current) {
       const origin = { x: horizonOriginRef.current.xPct, y: horizonOriginRef.current.yPct };
       horizonOriginRef.current = null;
@@ -1198,7 +1402,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
             )}
 
             {supportsStraighten && (
-              <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-0.5 text-xs">
+              <div className="inline-flex flex-wrap rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-0.5 text-xs gap-0.5">
                 <button
                   type="button"
                   onClick={() => {
@@ -1228,6 +1432,25 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                 >
                   <Ruler className="w-3.5 h-3.5" aria-hidden="true" />
                   <span>Straighten Line</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDisplayTool('dewarp');
+                    setHorizonDraft(null);
+                  }}
+                  aria-pressed={displayTool === 'dewarp'}
+                  title="Fix perspective tilt and curved book-spine distortion using 4 corners and edge curves"
+                  className={`px-2.5 py-1 rounded-md font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    displayTool === 'dewarp'
+                      ? 'bg-violet-600 text-white'
+                      : hasActiveDewarp
+                      ? 'bg-violet-50 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Book Dewarp</span>
                 </button>
               </div>
             )}
@@ -1275,7 +1498,9 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                 onPointerUp={finishDrag}
                 onPointerCancel={finishDrag}
                 style={{ touchAction: 'none' }}
-                className="relative inline-block m-auto max-w-full overflow-hidden rounded-lg border border-slate-300 dark:border-slate-700 bg-white shadow-sm select-none cursor-crosshair"
+                className={`relative inline-block m-auto max-w-full overflow-hidden rounded-lg border border-slate-300 dark:border-slate-700 bg-white shadow-sm select-none ${
+                  supportsStraighten && displayTool === 'dewarp' ? 'cursor-default' : 'cursor-crosshair'
+                }`}
               >
                 <img
                   ref={imgRef}
@@ -1287,7 +1512,8 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                   className="block max-w-full max-h-[34dvh] md:max-h-[max(140px,min(48dvh,calc(88dvh-15rem)))] w-auto h-auto pointer-events-none"
                 />
 
-                {/* Selected Crop Frame with Dimmed Outside Scrim */}
+                {/* Selected Crop Frame with Dimmed Outside Scrim (hidden while editing Book Dewarp mesh) */}
+                {!(supportsStraighten && displayTool === 'dewarp') && (
                 <div
                   onPointerDown={
                     supportsStraighten && displayTool === 'straighten'
@@ -1371,6 +1597,97 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                     </>
                   )}
                 </div>
+                )}
+
+                {/* Book-Scan Perspective & Spine Curve Dewarp Mesh Overlay */}
+                {supportsStraighten && displayTool === 'dewarp' && (() => {
+                  const meshDewarp = cloneBookDewarp(activeDewarpRaw);
+                  const mesh = buildDewarpMeshSvgData(meshDewarp);
+                  return (
+                    <>
+                      <svg
+                        viewBox="0 0 100 100"
+                        preserveAspectRatio="none"
+                        className="absolute inset-0 w-full h-full pointer-events-none z-20"
+                      >
+                        <path
+                          d={`M 0 0 H 100 V 100 H 0 Z ${mesh.quadPath}`}
+                          fill="rgba(15, 23, 42, 0.52)"
+                          fillRule="evenodd"
+                        />
+                        {mesh.gridPaths.map((d, idx) => (
+                          <path
+                            key={idx}
+                            d={d}
+                            fill="none"
+                            stroke="rgba(255,255,255,0.6)"
+                            strokeWidth="0.4"
+                            strokeDasharray="1.4 1.2"
+                          />
+                        ))}
+                        <path
+                          d={mesh.quadPath}
+                          fill="none"
+                          stroke="#8B5CF6"
+                          strokeWidth="0.9"
+                        />
+                        <path
+                          d={mesh.quadPath}
+                          fill="none"
+                          stroke="#FFFFFF"
+                          strokeWidth="0.35"
+                        />
+                      </svg>
+
+                      {/* 4 Draggable Corner Pins */}
+                      {(
+                        [
+                          { key: 'tl', label: 'Top-left corner', pt: meshDewarp.tl },
+                          { key: 'tr', label: 'Top-right corner', pt: meshDewarp.tr },
+                          { key: 'br', label: 'Bottom-right corner', pt: meshDewarp.br },
+                          { key: 'bl', label: 'Bottom-left corner', pt: meshDewarp.bl },
+                        ] as const
+                      ).map((corner) => (
+                        <button
+                          key={corner.key}
+                          type="button"
+                          aria-label={`Drag ${corner.label}`}
+                          onPointerDown={(e) => startDewarpDrag(corner.key, e)}
+                          style={{
+                            left: `${clamp(corner.pt.x, 1, 99)}%`,
+                            top: `${clamp(corner.pt.y, 1, 99)}%`,
+                          }}
+                          className="absolute z-30 -translate-x-1/2 -translate-y-1/2 w-5 h-5 rounded-full bg-violet-600 border-2 border-white shadow-md cursor-grab active:cursor-grabbing flex items-center justify-center"
+                        >
+                          <span className="w-1.5 h-1.5 rounded-full bg-white" />
+                        </button>
+                      ))}
+
+                      {/* 4 Draggable Edge Curve Midpoint Handles */}
+                      {(
+                        [
+                          { key: 'topCurve', label: 'Top edge bow', pt: mesh.topMid, cursor: 'ns-resize' },
+                          { key: 'bottomCurve', label: 'Bottom edge bow', pt: mesh.bottomMid, cursor: 'ns-resize' },
+                          { key: 'leftCurve', label: 'Left edge spine curve', pt: mesh.leftMid, cursor: 'ew-resize' },
+                          { key: 'rightCurve', label: 'Right edge spine curve', pt: mesh.rightMid, cursor: 'ew-resize' },
+                        ] as const
+                      ).map((edge) => (
+                        <button
+                          key={edge.key}
+                          type="button"
+                          aria-label={`Adjust ${edge.label}`}
+                          onPointerDown={(e) => startDewarpDrag(edge.key, e)}
+                          style={{
+                            left: `${clamp(edge.pt.x, 2, 98)}%`,
+                            top: `${clamp(edge.pt.y, 2, 98)}%`,
+                            cursor: edge.cursor,
+                          }}
+                          className="absolute z-30 -translate-x-1/2 -translate-y-1/2 w-4 h-4 rotate-45 rounded-xs bg-amber-500 border-2 border-white shadow-md"
+                        />
+                      ))}
+                    </>
+                  );
+                })()}
 
                 {/* Drawn Straighten Horizon Line Overlay */}
                 {supportsStraighten && horizonDraft && (
@@ -1441,16 +1758,22 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
               <>
                 <div className="space-y-1.5">
                   <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-100">
-                    {mode === 'capture' ? 'Capture New Pattern' : 'Straighten & Crop'}
+                    {displayTool === 'dewarp'
+                      ? 'Book-Scan Distortion Fix'
+                      : mode === 'capture'
+                      ? 'Capture New Pattern'
+                      : 'Straighten & Crop'}
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                    {displayTool === 'straighten'
+                    {displayTool === 'dewarp'
+                      ? 'Drag the 4 violet corners to the chart corners, then drag the amber edge diamonds to match curved book lines or spine bend.'
+                      : displayTool === 'straighten'
                       ? 'Click and drag across any row or border line that should be horizontal. Release to level the chart.'
                       : mode === 'capture'
                       ? 'Select a chart or motif section on this page to save it as its own independent pattern entry.'
                       : sourceType === 'pdf'
-                      ? 'Drag the frame to trim borders on this page, switch pages above, or use Straighten Line to level scanned pages.'
-                      : 'Drag the white frame edges to hide margins, or switch to Straighten Line to level tilted photos.'}
+                      ? 'Drag the frame to trim borders, level tilt, or use Book Dewarp to flatten curved book scans.'
+                      : 'Drag the white frame edges to hide margins, level tilt, or use Book Dewarp to flatten curved book photos.'}
                   </p>
                 </div>
 
@@ -1521,115 +1844,206 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                   </div>
                 )}
 
-                {/* Straighten Angle Controls */}
-                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-2">
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <label
-                      htmlFor="crop-rotation-input"
-                      className="font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1"
-                    >
-                      <MoveHorizontal className="w-3.5 h-3.5 text-[#0F5C6E] dark:text-sky-400" />
-                      <span>Level Angle</span>
-                    </label>
-                    <div className="inline-flex items-center gap-1">
-                      <input
-                        id="crop-rotation-input"
-                        type="number"
-                        min={-45}
-                        max={45}
-                        step={0.1}
-                        value={rotationDeg}
-                        onChange={(e) => {
-                          const v = parseFloat(e.target.value);
-                          if (!Number.isNaN(v)) {
+                {/* Book-Scan Curve & Perspective Controls */}
+                {displayTool === 'dewarp' ? (
+                  <div className="rounded-xl border border-violet-200 dark:border-violet-800/70 bg-violet-50/60 dark:bg-violet-950/30 p-3 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-violet-900 dark:text-violet-200 inline-flex items-center gap-1.5">
+                        <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Page Curve &amp; Spine</span>
+                      </span>
+                      {hasActiveDewarp && (
+                        <button
+                          type="button"
+                          onClick={() => {
                             pushUndoSnapshot(undoKey, activeRect);
-                            const next = clamp(round2(v), -45, 45);
-                            const updateAngle = (prev: ImageCropRect): ImageCropRect => ({
-                              ...prev,
-                              rotationDeg: Math.abs(next) < 0.05 ? 0 : next,
-                            });
-                            if (mode === 'capture') {
-                              setCaptureRect(updateAngle);
-                            } else {
-                              setDisplayRect(updateAngle);
-                            }
-                          }
-                        }}
-                        className="w-16 h-7 px-1.5 text-right text-xs font-mono-tabular rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#0F5C6E]"
-                      />
-                      <span className="font-mono-tabular text-[11px] text-slate-500">°</span>
+                            applyDewarpUpdate(null);
+                          }}
+                          className="text-[11px] font-semibold text-violet-700 dark:text-violet-300 hover:underline cursor-pointer"
+                        >
+                          Reset Grid
+                        </button>
+                      )}
                     </div>
-                  </div>
-                  <input
-                    type="range"
-                    min={-25}
-                    max={25}
-                    step={0.1}
-                    value={clamp(rotationDeg, -25, 25)}
-                    onPointerDown={() => {
-                      sliderStartRectRef.current = { ...activeRect };
-                    }}
-                    onPointerUp={() => {
-                      if (sliderStartRectRef.current) {
-                        pushUndoSnapshot(undoKey, sliderStartRectRef.current);
-                        sliderStartRectRef.current = null;
-                      }
-                    }}
-                    onChange={(e) => {
-                      const next = round2(parseFloat(e.target.value));
-                      const updateAngle = (prev: ImageCropRect): ImageCropRect => ({
-                        ...prev,
-                        rotationDeg: Math.abs(next) < 0.05 ? 0 : next,
-                      });
-                      if (mode === 'capture') {
-                        setCaptureRect(updateAngle);
-                      } else {
-                        setDisplayRect(updateAngle);
-                      }
-                    }}
-                    aria-label="Fine tune straighten angle"
-                    className="w-full accent-[#0F5C6E]"
-                  />
-                  <div className="flex items-center justify-between gap-2">
+
+                    {(
+                      [
+                        { key: 'topCurve', label: 'Top Bow' },
+                        { key: 'bottomCurve', label: 'Bottom Bow' },
+                        { key: 'leftCurve', label: 'Left Spine' },
+                        { key: 'rightCurve', label: 'Right Edge' },
+                      ] as const
+                    ).map((item) => {
+                      const val = activeDewarpRaw?.[item.key] ?? 0;
+                      return (
+                        <div key={item.key} className="space-y-0.5">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="font-medium text-slate-700 dark:text-slate-300">
+                              {item.label}
+                            </span>
+                            <span className="font-mono-tabular text-slate-600 dark:text-slate-400">
+                              {val > 0 ? `+${val.toFixed(1)}` : val.toFixed(1)}%
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={-25}
+                            max={25}
+                            step={0.5}
+                            value={clamp(val, -25, 25)}
+                            onPointerDown={() => {
+                              sliderStartRectRef.current = {
+                                ...activeRect,
+                                dewarp: activeDewarpRaw ? cloneBookDewarp(activeDewarpRaw) : null,
+                              };
+                            }}
+                            onPointerUp={() => {
+                              if (sliderStartRectRef.current) {
+                                pushUndoSnapshot(undoKey, sliderStartRectRef.current);
+                                sliderStartRectRef.current = null;
+                              }
+                            }}
+                            onChange={(e) => {
+                              const nextVal = round2(parseFloat(e.target.value));
+                              const base = cloneBookDewarp(activeDewarpRaw);
+                              base[item.key] = Math.abs(nextVal) < 0.15 ? 0 : nextVal;
+                              applyDewarpUpdate(base);
+                            }}
+                            aria-label={`Adjust ${item.label}`}
+                            className="w-full accent-violet-600"
+                          />
+                        </div>
+                      );
+                    })}
+
                     <button
                       type="button"
-                      onClick={() =>
-                        setDisplayTool((t) => (t === 'straighten' ? 'crop' : 'straighten'))
-                      }
-                      className={`text-[11px] font-semibold cursor-pointer hover:underline ${
-                        displayTool === 'straighten'
-                          ? 'text-amber-700 dark:text-amber-400'
-                          : 'text-[#0F5C6E] dark:text-sky-400'
-                      }`}
+                      onClick={() => setDisplayTool('crop')}
+                      className="w-full h-8 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-xs font-semibold cursor-pointer transition-colors"
                     >
-                      {displayTool === 'straighten'
-                        ? mode === 'capture'
-                          ? 'Back to Capture Box'
-                          : 'Back to Crop Box'
-                        : 'Draw Horizon Line'}
+                      Preview Flattened Result
                     </button>
-                    {Math.abs(rotationDeg) >= 0.05 && (
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <label
+                        htmlFor="crop-rotation-input"
+                        className="font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1"
+                      >
+                        <MoveHorizontal className="w-3.5 h-3.5 text-[#0F5C6E] dark:text-sky-400" />
+                        <span>Level Angle</span>
+                      </label>
+                      <div className="inline-flex items-center gap-1">
+                        <input
+                          id="crop-rotation-input"
+                          type="number"
+                          min={-45}
+                          max={45}
+                          step={0.1}
+                          value={rotationDeg}
+                          onChange={(e) => {
+                            const v = parseFloat(e.target.value);
+                            if (!Number.isNaN(v)) {
+                              pushUndoSnapshot(undoKey, activeRect);
+                              const next = clamp(round2(v), -45, 45);
+                              const updateAngle = (prev: ImageCropRect): ImageCropRect => ({
+                                ...prev,
+                                rotationDeg: Math.abs(next) < 0.05 ? 0 : next,
+                              });
+                              if (mode === 'capture') {
+                                setCaptureRect(updateAngle);
+                              } else {
+                                setDisplayRect(updateAngle);
+                              }
+                            }
+                          }}
+                          className="w-16 h-7 px-1.5 text-right text-xs font-mono-tabular rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#0F5C6E]"
+                        />
+                        <span className="font-mono-tabular text-[11px] text-slate-500">°</span>
+                      </div>
+                    </div>
+                    <input
+                      type="range"
+                      min={-25}
+                      max={25}
+                      step={0.1}
+                      value={clamp(rotationDeg, -25, 25)}
+                      onPointerDown={() => {
+                        sliderStartRectRef.current = { ...activeRect };
+                      }}
+                      onPointerUp={() => {
+                        if (sliderStartRectRef.current) {
+                          pushUndoSnapshot(undoKey, sliderStartRectRef.current);
+                          sliderStartRectRef.current = null;
+                        }
+                      }}
+                      onChange={(e) => {
+                        const next = round2(parseFloat(e.target.value));
+                        const updateAngle = (prev: ImageCropRect): ImageCropRect => ({
+                          ...prev,
+                          rotationDeg: Math.abs(next) < 0.05 ? 0 : next,
+                        });
+                        if (mode === 'capture') {
+                          setCaptureRect(updateAngle);
+                        } else {
+                          setDisplayRect(updateAngle);
+                        }
+                      }}
+                      aria-label="Fine tune straighten angle"
+                      className="w-full accent-[#0F5C6E]"
+                    />
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDisplayTool((t) => (t === 'straighten' ? 'crop' : 'straighten'))
+                        }
+                        className={`text-[11px] font-semibold cursor-pointer hover:underline ${
+                          displayTool === 'straighten'
+                            ? 'text-amber-700 dark:text-amber-400'
+                            : 'text-[#0F5C6E] dark:text-sky-400'
+                        }`}
+                      >
+                        {displayTool === 'straighten'
+                          ? mode === 'capture'
+                            ? 'Back to Capture Box'
+                            : 'Back to Crop Box'
+                          : 'Draw Horizon Line'}
+                      </button>
                       <button
                         type="button"
                         onClick={() => {
-                          pushUndoSnapshot(undoKey, activeRect);
-                          const resetAngle = (prev: ImageCropRect): ImageCropRect => ({
-                            ...prev,
-                            rotationDeg: 0,
-                          });
-                          if (mode === 'capture') {
-                            setCaptureRect(resetAngle);
-                          } else {
-                            setDisplayRect(resetAngle);
-                          }
+                          setDisplayTool('dewarp');
+                          setHorizonDraft(null);
                         }}
-                        className="text-[11px] font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                        className="text-[11px] font-semibold text-violet-700 dark:text-violet-300 hover:underline cursor-pointer"
                       >
-                        Reset 0°
+                        {hasActiveDewarp ? 'Edit Book Dewarp' : 'Fix Book Curve'}
                       </button>
-                    )}
+                      {Math.abs(rotationDeg) >= 0.05 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            pushUndoSnapshot(undoKey, activeRect);
+                            const resetAngle = (prev: ImageCropRect): ImageCropRect => ({
+                              ...prev,
+                              rotationDeg: 0,
+                            });
+                            if (mode === 'capture') {
+                              setCaptureRect(resetAngle);
+                            } else {
+                              setDisplayRect(resetAngle);
+                            }
+                          }}
+                          className="text-[11px] font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                        >
+                          Reset 0°
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
+                )}
 
                 <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 p-3 space-y-1.5 text-[11px] font-mono-tabular text-slate-600 dark:text-slate-300">
                   <div className="flex justify-between">
