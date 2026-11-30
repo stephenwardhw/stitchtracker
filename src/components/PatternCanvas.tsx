@@ -1511,13 +1511,6 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
                   <span>Edit Grid</span>
                 </button>
               )}
-
-              <span
-                className="pl-1 text-[11px] font-mono-tabular text-slate-400 dark:text-slate-500 whitespace-nowrap select-none"
-                title={__APP_BUILD_TIME__ ? `Built ${__APP_BUILD_TIME__}` : undefined}
-              >
-                {__APP_BUILD__}
-              </span>
             </>
           )}
 
