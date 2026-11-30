@@ -14,6 +14,7 @@ import {
   Plus,
   RotateCcw,
   ShieldCheck,
+  SlidersHorizontal,
   Sun,
   Type,
   Upload,
@@ -24,7 +25,7 @@ import { getFormattedBuildInfo } from '../utils/buildInfo';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface HeaderActionItem {
-  id: 'import' | 'grid' | 'tutorial' | 'theme' | 'scale' | 'focus' | 'admin' | 'account';
+  id: 'import' | 'grid' | 'tutorial' | 'theme' | 'scale' | 'preferences' | 'focus' | 'admin' | 'account';
   label: string;
   title?: string;
   icon: React.ReactNode;
@@ -49,6 +50,7 @@ interface WorkspaceHeaderProps {
   onToggleTheme: () => void;
   onOpenAdmin: () => void;
   onOpenAccount: () => void;
+  onOpenPreferences: () => void;
   onExportPdf: () => void;
 }
 
@@ -70,10 +72,11 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
   onToggleTheme,
   onOpenAdmin,
   onOpenAccount,
+  onOpenPreferences,
   onExportPdf,
 }) => {
   const buildInfo = getFormattedBuildInfo();
-  const [visibleCount, setVisibleCount] = useState<number>(8);
+  const [visibleCount, setVisibleCount] = useState<number>(9);
   const [isMenuOpen, setIsMenuOpen] = useState(false);
   const [isScaleOpen, setIsScaleOpen] = useState(false);
 
@@ -130,6 +133,13 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
         onClick: () => setIsScaleOpen((v) => !v),
       },
       {
+        id: 'preferences',
+        label: 'Preferences',
+        title: 'Customize counters, stitch guide, and user defaults',
+        icon: <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />,
+        onClick: onOpenPreferences,
+      },
+      {
         id: 'focus',
         label: focusMode ? 'Exit Focus' : 'Focus Mode',
         title: focusMode
@@ -171,6 +181,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
     onOpenAccount,
     onOpenAdmin,
     onOpenGridBuilder,
+    onOpenPreferences,
     onOpenTutorial,
     onToggleFocusMode,
     onToggleTheme,

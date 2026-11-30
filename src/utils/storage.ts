@@ -153,6 +153,11 @@ export function getStoredUserPreferences(userId: string): UserPreferences | null
     const raw = localStorage.getItem(`rowline_prefs_${userId}`);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<UserPreferences>;
+    const validSurfaceColors = new Set(['slate', 'teal', 'amber', 'sky', 'rose', 'violet', 'emerald']);
+    const validCursorColors = new Set(['amber', 'sky', 'teal', 'rose']);
+    const validPageSizes = new Set(['auto', 'letter', 'a4', 'legal', 'tabloid']);
+    const validMargins = new Set(['narrow', 'standard', 'wide']);
+
     return {
       theme: parsed.theme === 'dark' ? 'dark' : parsed.theme === 'light' ? 'light' : DEFAULT_USER_PREFERENCES.theme,
       uiScale:
@@ -164,6 +169,8 @@ export function getStoredUserPreferences(userId: string): UserPreferences | null
           ? 'notes'
           : parsed.rightRailMode === 'counters'
           ? 'counters'
+          : parsed.rightRailMode === 'split'
+          ? 'split'
           : DEFAULT_USER_PREFERENCES.rightRailMode,
       countersCollapsed:
         typeof parsed.countersCollapsed === 'boolean'
@@ -185,6 +192,69 @@ export function getStoredUserPreferences(userId: string): UserPreferences | null
         typeof parsed.focusMode === 'boolean'
           ? parsed.focusMode
           : DEFAULT_USER_PREFERENCES.focusMode,
+      showStitchCounter:
+        typeof parsed.showStitchCounter === 'boolean'
+          ? parsed.showStitchCounter
+          : DEFAULT_USER_PREFERENCES.showStitchCounter,
+      showStitchLine:
+        typeof parsed.showStitchLine === 'boolean'
+          ? parsed.showStitchLine
+          : DEFAULT_USER_PREFERENCES.showStitchLine,
+      defaultCounterBgOpacity:
+        parsed.defaultCounterBgOpacity === 15 ||
+        parsed.defaultCounterBgOpacity === 35 ||
+        parsed.defaultCounterBgOpacity === 65 ||
+        parsed.defaultCounterBgOpacity === 90
+          ? parsed.defaultCounterBgOpacity
+          : DEFAULT_USER_PREFERENCES.defaultCounterBgOpacity,
+      defaultRowColor:
+        typeof parsed.defaultRowColor === 'string' && validSurfaceColors.has(parsed.defaultRowColor)
+          ? parsed.defaultRowColor
+          : DEFAULT_USER_PREFERENCES.defaultRowColor,
+      defaultStitchColor:
+        typeof parsed.defaultStitchColor === 'string' && validSurfaceColors.has(parsed.defaultStitchColor)
+          ? parsed.defaultStitchColor
+          : DEFAULT_USER_PREFERENCES.defaultStitchColor,
+      defaultRepeatColor:
+        typeof parsed.defaultRepeatColor === 'string' && validSurfaceColors.has(parsed.defaultRepeatColor)
+          ? parsed.defaultRepeatColor
+          : DEFAULT_USER_PREFERENCES.defaultRepeatColor,
+      defaultTapDirection:
+        parsed.defaultTapDirection === 'down'
+          ? 'down'
+          : parsed.defaultTapDirection === 'up'
+          ? 'up'
+          : DEFAULT_USER_PREFERENCES.defaultTapDirection,
+      defaultCursorColor:
+        typeof parsed.defaultCursorColor === 'string' && validCursorColors.has(parsed.defaultCursorColor)
+          ? parsed.defaultCursorColor
+          : DEFAULT_USER_PREFERENCES.defaultCursorColor,
+      defaultLineOpacity:
+        typeof parsed.defaultLineOpacity === 'number' && Number.isFinite(parsed.defaultLineOpacity)
+          ? Math.round(Math.max(0, Math.min(100, parsed.defaultLineOpacity)))
+          : DEFAULT_USER_PREFERENCES.defaultLineOpacity,
+      defaultShowCenterLine:
+        typeof parsed.defaultShowCenterLine === 'boolean'
+          ? parsed.defaultShowCenterLine
+          : DEFAULT_USER_PREFERENCES.defaultShowCenterLine,
+      defaultRowDirection:
+        parsed.defaultRowDirection === 'bottom-up' ||
+        parsed.defaultRowDirection === 'top-down' ||
+        parsed.defaultRowDirection === 'auto'
+          ? parsed.defaultRowDirection
+          : DEFAULT_USER_PREFERENCES.defaultRowDirection,
+      defaultLinkRowToCursor:
+        typeof parsed.defaultLinkRowToCursor === 'boolean'
+          ? parsed.defaultLinkRowToCursor
+          : DEFAULT_USER_PREFERENCES.defaultLinkRowToCursor,
+      defaultPdfPageSize:
+        typeof parsed.defaultPdfPageSize === 'string' && validPageSizes.has(parsed.defaultPdfPageSize)
+          ? parsed.defaultPdfPageSize
+          : DEFAULT_USER_PREFERENCES.defaultPdfPageSize,
+      defaultPdfMarginWidth:
+        typeof parsed.defaultPdfMarginWidth === 'string' && validMargins.has(parsed.defaultPdfMarginWidth)
+          ? parsed.defaultPdfMarginWidth
+          : DEFAULT_USER_PREFERENCES.defaultPdfMarginWidth,
     };
   } catch {
     return null;

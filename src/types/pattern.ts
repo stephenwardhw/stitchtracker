@@ -115,16 +115,34 @@ export interface PatternNote {
 }
 
 export type UserRole = 'admin' | 'user';
+export type RightRailPreference = 'split' | 'counters' | 'notes';
+export type DefaultRowDirectionOption = 'auto' | RowDirection;
+export type PdfExportPageSizePref = 'auto' | 'letter' | 'a4' | 'legal' | 'tabloid';
+export type PdfExportMarginPref = 'narrow' | 'standard' | 'wide';
 
 export interface UserPreferences {
   theme: 'light' | 'dark';
   uiScale: number;
-  rightRailMode: 'counters' | 'notes';
+  rightRailMode: RightRailPreference;
   countersCollapsed: boolean;
   notesCollapsed: boolean;
   showCursorTuning: boolean;
   showNoteMarkers: boolean;
   focusMode?: boolean;
+  showStitchCounter: boolean;
+  showStitchLine: boolean;
+  defaultCounterBgOpacity: CounterBgOpacity;
+  defaultRowColor: CounterSurfaceColor;
+  defaultStitchColor: CounterSurfaceColor;
+  defaultRepeatColor: CounterSurfaceColor;
+  defaultTapDirection: TapCountDirection;
+  defaultCursorColor: CursorColor;
+  defaultLineOpacity: number;
+  defaultShowCenterLine: boolean;
+  defaultRowDirection: DefaultRowDirectionOption;
+  defaultLinkRowToCursor: boolean;
+  defaultPdfPageSize: PdfExportPageSizePref;
+  defaultPdfMarginWidth: PdfExportMarginPref;
 }
 
 export const DEFAULT_USER_PREFERENCES: UserPreferences = {
@@ -136,6 +154,20 @@ export const DEFAULT_USER_PREFERENCES: UserPreferences = {
   showCursorTuning: false,
   showNoteMarkers: true,
   focusMode: false,
+  showStitchCounter: true,
+  showStitchLine: true,
+  defaultCounterBgOpacity: 15,
+  defaultRowColor: 'teal',
+  defaultStitchColor: 'slate',
+  defaultRepeatColor: 'slate',
+  defaultTapDirection: 'up',
+  defaultCursorColor: 'amber',
+  defaultLineOpacity: 90,
+  defaultShowCenterLine: true,
+  defaultRowDirection: 'auto',
+  defaultLinkRowToCursor: true,
+  defaultPdfPageSize: 'auto',
+  defaultPdfMarginWidth: 'standard',
 };
 
 export interface AuthUser {

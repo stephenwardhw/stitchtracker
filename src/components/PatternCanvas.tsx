@@ -67,6 +67,7 @@ interface PatternCanvasProps {
   canSaveThumbnail?: boolean;
   canSavePageThumbnail?: boolean;
   showNoteMarkers?: boolean;
+  showStitchLine?: boolean;
   isCurrentPagePinned?: boolean;
   patternName?: string;
   focusMode?: boolean;
@@ -303,6 +304,7 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
   canSaveThumbnail = false,
   canSavePageThumbnail = false,
   showNoteMarkers: controlledShowNoteMarkers,
+  showStitchLine = true,
   isCurrentPagePinned = false,
   patternName,
   focusMode = false,
@@ -385,6 +387,8 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
   const [calibRows, setCalibRows] = useState<number>(10);
   const [calibCols, setCalibCols] = useState<number>(10);
   const [syncBandToCalib, setSyncBandToCalib] = useState(true);
+
+  const effectiveShowVertical = showStitchLine && cursor.showVertical;
 
   const showNoteMarkers =
     controlledShowNoteMarkers !== undefined ? controlledShowNoteMarkers : internalShowNoteMarkers;
@@ -696,11 +700,11 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
       } else {
         const patch: Partial<CursorState> = {};
         if (cursor.showHorizontal) patch.yPercent = Number(nextY.toFixed(2));
-        if (cursor.showVertical) patch.xPercent = Number(nextX.toFixed(2));
+        if (effectiveShowVertical) patch.xPercent = Number(nextX.toFixed(2));
         onCursorChange(patch);
       }
     },
-    [cursor.showHorizontal, cursor.showVertical, onCursorChange]
+    [cursor.showHorizontal, effectiveShowVertical, onCursorChange]
   );
 
   const handleStartDrag = (axis: 'x' | 'y' | 'xy' | 'pin') => (e: React.PointerEvent<HTMLElement>) => {
@@ -1310,20 +1314,22 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
                 <span>Row Line</span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => onCursorChange({ showVertical: !cursor.showVertical })}
-                aria-pressed={cursor.showVertical}
-                className={`inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  cursor.showVertical
-                    ? 'border-[#0F5C6E]/30 bg-[#0F5C6E]/10 text-[#0F5C6E] dark:border-sky-400/30 dark:bg-sky-400/15 dark:text-sky-300'
-                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-                }`}
-                title="Toggle vertical stitch cursor"
-              >
-                <MoveVertical className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Stitch Line</span>
-              </button>
+              {showStitchLine && (
+                <button
+                  type="button"
+                  onClick={() => onCursorChange({ showVertical: !cursor.showVertical })}
+                  aria-pressed={cursor.showVertical}
+                  className={`inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                    cursor.showVertical
+                      ? 'border-[#0F5C6E]/30 bg-[#0F5C6E]/10 text-[#0F5C6E] dark:border-sky-400/30 dark:bg-sky-400/15 dark:text-sky-300'
+                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+                  }`}
+                  title="Toggle vertical stitch cursor"
+                >
+                  <MoveVertical className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Stitch Line</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -1570,18 +1576,20 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
                       <span className="text-[11px] font-semibold">{cursor.showHorizontal ? 'On' : 'Off'}</span>
                     </button>
 
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => onCursorChange({ showVertical: !cursor.showVertical })}
-                      className="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between cursor-pointer"
-                    >
-                      <span className="inline-flex items-center gap-2">
-                        <MoveVertical className="w-3.5 h-3.5 text-[#0F5C6E] dark:text-sky-400" />
-                        <span>Stitch Line</span>
-                      </span>
-                      <span className="text-[11px] font-semibold">{cursor.showVertical ? 'On' : 'Off'}</span>
-                    </button>
+                    {showStitchLine && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => onCursorChange({ showVertical: !cursor.showVertical })}
+                        className="w-full px-3.5 py-2 text-left text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-between cursor-pointer"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <MoveVertical className="w-3.5 h-3.5 text-[#0F5C6E] dark:text-sky-400" />
+                          <span>Stitch Line</span>
+                        </span>
+                        <span className="text-[11px] font-semibold">{cursor.showVertical ? 'On' : 'Off'}</span>
+                      </button>
+                    )}
 
                     <button
                       type="button"
@@ -2550,7 +2558,7 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
             )}
 
             {/* Vertical Stitch Cursor (with matching band, borders — draggable anywhere along the line) */}
-            {cursor.showVertical && (
+            {effectiveShowVertical && (
               <div
                 style={{
                   left: `${cursor.xPercent}%`,

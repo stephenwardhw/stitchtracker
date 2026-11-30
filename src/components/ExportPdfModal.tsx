@@ -19,6 +19,8 @@ interface ExportPdfModalProps {
   pageCount: number;
   isExporting: boolean;
   previewProject?: PatternProject | null;
+  defaultPageSize?: PdfPageSizeOption;
+  defaultMarginWidth?: PdfMarginWidthOption;
   onClose: () => void;
   onConfirm: (fileName: string, options: PdfExportOptions) => Promise<void>;
 }
@@ -58,14 +60,14 @@ export const ExportPdfModal: React.FC<ExportPdfModalProps> = ({
   pageCount,
   isExporting,
   previewProject,
+  defaultPageSize = DEFAULT_PDF_EXPORT_OPTIONS.pageSize,
+  defaultMarginWidth = DEFAULT_PDF_EXPORT_OPTIONS.marginWidth,
   onClose,
   onConfirm,
 }) => {
   const [fileName, setFileName] = useState(defaultFileName);
-  const [pageSize, setPageSize] = useState<PdfPageSizeOption>(DEFAULT_PDF_EXPORT_OPTIONS.pageSize);
-  const [marginWidth, setMarginWidth] = useState<PdfMarginWidthOption>(
-    DEFAULT_PDF_EXPORT_OPTIONS.marginWidth
-  );
+  const [pageSize, setPageSize] = useState<PdfPageSizeOption>(defaultPageSize);
+  const [marginWidth, setMarginWidth] = useState<PdfMarginWidthOption>(defaultMarginWidth);
   const [previewAsset, setPreviewAsset] = useState<Page1PreviewAsset | null>(null);
   const [isLoadingPreview, setIsLoadingPreview] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -74,12 +76,14 @@ export const ExportPdfModal: React.FC<ExportPdfModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       setFileName(defaultFileName);
+      setPageSize(defaultPageSize);
+      setMarginWidth(defaultMarginWidth);
       window.setTimeout(() => {
         inputRef.current?.focus();
         inputRef.current?.select();
       }, 20);
     }
-  }, [isOpen, defaultFileName]);
+  }, [isOpen, defaultFileName, defaultPageSize, defaultMarginWidth]);
 
   useEffect(() => {
     if (!isOpen) return;

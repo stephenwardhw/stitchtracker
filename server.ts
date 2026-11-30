@@ -758,6 +758,10 @@ function sanitizeUserPreferences(
   fallback: UserPreferences = DEFAULT_USER_PREFERENCES
 ): UserPreferences {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Partial<UserPreferences>) : {};
+  const validCursorColors: CursorColor[] = ['amber', 'sky', 'teal', 'rose'];
+  const validPageSizes = ['auto', 'letter', 'a4', 'legal', 'tabloid'] as const;
+  const validMargins = ['narrow', 'standard', 'wide'] as const;
+
   return {
     theme: src.theme === 'dark' ? 'dark' : src.theme === 'light' ? 'light' : fallback.theme,
     uiScale: Number(clampNum(src.uiScale, 0.75, 1.35, fallback.uiScale).toFixed(2)),
@@ -766,6 +770,8 @@ function sanitizeUserPreferences(
         ? 'notes'
         : src.rightRailMode === 'counters'
         ? 'counters'
+        : src.rightRailMode === 'split'
+        ? 'split'
         : fallback.rightRailMode,
     countersCollapsed:
       typeof src.countersCollapsed === 'boolean' ? src.countersCollapsed : fallback.countersCollapsed,
@@ -777,6 +783,43 @@ function sanitizeUserPreferences(
       typeof src.showNoteMarkers === 'boolean' ? src.showNoteMarkers : fallback.showNoteMarkers,
     focusMode:
       typeof src.focusMode === 'boolean' ? src.focusMode : Boolean(fallback.focusMode),
+    showStitchCounter:
+      typeof src.showStitchCounter === 'boolean' ? src.showStitchCounter : fallback.showStitchCounter,
+    showStitchLine:
+      typeof src.showStitchLine === 'boolean' ? src.showStitchLine : fallback.showStitchLine,
+    defaultCounterBgOpacity: sanitizeCounterBgOpacity(
+      src.defaultCounterBgOpacity,
+      fallback.defaultCounterBgOpacity
+    ),
+    defaultRowColor: sanitizeCounterSurfaceColor(src.defaultRowColor, fallback.defaultRowColor),
+    defaultStitchColor: sanitizeCounterSurfaceColor(src.defaultStitchColor, fallback.defaultStitchColor),
+    defaultRepeatColor: sanitizeCounterSurfaceColor(src.defaultRepeatColor, fallback.defaultRepeatColor),
+    defaultTapDirection: sanitizeTapDirection(src.defaultTapDirection, fallback.defaultTapDirection),
+    defaultCursorColor:
+      typeof src.defaultCursorColor === 'string' && validCursorColors.includes(src.defaultCursorColor)
+        ? src.defaultCursorColor
+        : fallback.defaultCursorColor,
+    defaultLineOpacity: Math.round(clampNum(src.defaultLineOpacity, 0, 100, fallback.defaultLineOpacity)),
+    defaultShowCenterLine:
+      typeof src.defaultShowCenterLine === 'boolean'
+        ? src.defaultShowCenterLine
+        : fallback.defaultShowCenterLine,
+    defaultRowDirection:
+      src.defaultRowDirection === 'bottom-up' ||
+      src.defaultRowDirection === 'top-down' ||
+      src.defaultRowDirection === 'auto'
+        ? src.defaultRowDirection
+        : fallback.defaultRowDirection,
+    defaultLinkRowToCursor:
+      typeof src.defaultLinkRowToCursor === 'boolean'
+        ? src.defaultLinkRowToCursor
+        : fallback.defaultLinkRowToCursor,
+    defaultPdfPageSize: validPageSizes.includes(src.defaultPdfPageSize as (typeof validPageSizes)[number])
+      ? (src.defaultPdfPageSize as UserPreferences['defaultPdfPageSize'])
+      : fallback.defaultPdfPageSize,
+    defaultPdfMarginWidth: validMargins.includes(src.defaultPdfMarginWidth as (typeof validMargins)[number])
+      ? (src.defaultPdfMarginWidth as UserPreferences['defaultPdfMarginWidth'])
+      : fallback.defaultPdfMarginWidth,
   };
 }
 

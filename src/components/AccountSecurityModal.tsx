@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { KeyRound, LogOut, Minus, Plus, ShieldCheck, Type, User, X } from 'lucide-react';
+import { KeyRound, LogOut, Minus, Plus, ShieldCheck, SlidersHorizontal, Type, User, X } from 'lucide-react';
 import { AuthUser } from '../types/pattern';
 import { changeOwnPassword } from '../utils/api';
 
@@ -9,6 +9,7 @@ interface AccountSecurityModalProps {
   hasAdmin: boolean;
   uiScale?: number;
   onChangeUiScale?: (nextScale: number) => void;
+  onOpenPreferences?: () => void;
   onClose: () => void;
   onUserUpdated: (user: AuthUser) => void;
   onOpenAdmin: () => void;
@@ -21,6 +22,7 @@ export const AccountSecurityModal: React.FC<AccountSecurityModalProps> = ({
   hasAdmin,
   uiScale = 1,
   onChangeUiScale,
+  onOpenPreferences,
   onClose,
   onUserUpdated,
   onOpenAdmin,
@@ -157,6 +159,30 @@ export const AccountSecurityModal: React.FC<AccountSecurityModalProps> = ({
                   </button>
                 ))}
               </div>
+            </div>
+          )}
+
+          {onOpenPreferences && (
+            <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 p-4 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                  Preferences &amp; Defaults
+                </p>
+                <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
+                  Toggle stitch counter &amp; guide line, default counter opacity, colors, and PDF export settings.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenPreferences();
+                }}
+                className="shrink-0 min-h-[40px] px-3 inline-flex items-center gap-1.5 rounded-lg bg-[#0F5C6E] hover:bg-[#0D4B59] text-white text-xs font-semibold cursor-pointer"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Preferences</span>
+              </button>
             </div>
           )}
 

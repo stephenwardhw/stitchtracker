@@ -35,6 +35,10 @@ interface CounterPanelProps {
   cursor: CursorState;
   isCalibratingBox: boolean;
   showCursorTuning?: boolean;
+  showStitchCounter?: boolean;
+  showStitchLine?: boolean;
+  defaultCounterBgOpacity?: CounterBgOpacity;
+  defaultTapDirection?: TapCountDirection;
   onToggleCursorTuning?: () => void;
   onStartBoxCalibration: () => void;
   onStepRow: (delta: number) => void;
@@ -513,6 +517,7 @@ const CounterMenuButton: React.FC<CounterMenuButtonProps> = ({
 export interface CollapsedCountersStripProps {
   counters: CounterState;
   layout?: 'vertical' | 'horizontal';
+  showStitchCounter?: boolean;
   onStepRow: (delta: number) => void;
   onStepStitch: (delta: number) => void;
   onCountersChange: (patch: Partial<CounterState>) => void;
@@ -521,6 +526,7 @@ export interface CollapsedCountersStripProps {
 export const CollapsedCountersStrip: React.FC<CollapsedCountersStripProps> = ({
   counters,
   layout = 'vertical',
+  showStitchCounter = true,
   onStepRow,
   onStepStitch,
   onCountersChange,
@@ -856,30 +862,32 @@ export const CollapsedCountersStrip: React.FC<CollapsedCountersStripProps> = ({
           </span>
         </button>
 
-        <button
-          type="button"
-          onClick={() => handleTileClick('stitch', () => onStepStitch(stitchDir))}
-          {...makePressHandlers('stitch')}
-          title={`Stitch — tap to ${stitchDir > 0 ? 'add 1' : 'subtract 1'} · hold for menu`}
-          className={`rounded-xl border px-2 py-1.5 flex flex-col items-center justify-center transition active:scale-[0.97] cursor-pointer select-none ${stitchStyle.stripByOpacity[stitchOpacity]} ${
-            layout === 'horizontal' ? 'min-w-[54px] flex-1' : 'w-full'
-          }`}
-        >
-          <span
-            className={`text-[10px] font-semibold uppercase tracking-wide leading-none ${
-              stitchOpacity === 90 ? 'text-white/90' : stitchStyle.accentTextClass
+        {showStitchCounter && (
+          <button
+            type="button"
+            onClick={() => handleTileClick('stitch', () => onStepStitch(stitchDir))}
+            {...makePressHandlers('stitch')}
+            title={`Stitch — tap to ${stitchDir > 0 ? 'add 1' : 'subtract 1'} · hold for menu`}
+            className={`rounded-xl border px-2 py-1.5 flex flex-col items-center justify-center transition active:scale-[0.97] cursor-pointer select-none ${stitchStyle.stripByOpacity[stitchOpacity]} ${
+              layout === 'horizontal' ? 'min-w-[54px] flex-1' : 'w-full'
             }`}
           >
-            St {stitchDir > 0 ? '↑' : '↓'}
-          </span>
-          <span
-            className={`mt-1 text-lg font-bold font-mono-tabular leading-none ${
-              stitchOpacity === 90 ? 'text-white' : 'text-slate-900 dark:text-white'
-            }`}
-          >
-            {counters.stitchCount}
-          </span>
-        </button>
+            <span
+              className={`text-[10px] font-semibold uppercase tracking-wide leading-none ${
+                stitchOpacity === 90 ? 'text-white/90' : stitchStyle.accentTextClass
+              }`}
+            >
+              St {stitchDir > 0 ? '↑' : '↓'}
+            </span>
+            <span
+              className={`mt-1 text-lg font-bold font-mono-tabular leading-none ${
+                stitchOpacity === 90 ? 'text-white' : 'text-slate-900 dark:text-white'
+              }`}
+            >
+              {counters.stitchCount}
+            </span>
+          </button>
+        )}
 
         <button
           type="button"
@@ -969,6 +977,10 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
   cursor,
   isCalibratingBox,
   showCursorTuning: controlledShowTuning,
+  showStitchCounter = true,
+  showStitchLine = true,
+  defaultCounterBgOpacity = 15,
+  defaultTapDirection = 'up',
   onToggleCursorTuning,
   onStartBoxCalibration,
   onStepRow,
@@ -1041,9 +1053,9 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
       count: 0,
       target: null,
       color: nextColor,
-      bgOpacity: 15,
+      bgOpacity: normalizeBgOpacity(defaultCounterBgOpacity),
       showDescription: false,
-      tapDirection: 'up',
+      tapDirection: defaultTapDirection,
     };
     onCountersChange({ extraCounters: [...extraCounters, newItem] });
   };
@@ -1290,175 +1302,320 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
         </div>
       </section>
 
-      {/* Stitch & Repeat Counters — 2-up compact grid with customizable color strength */}
-      <section className="p-2 @[260px]:p-2.5 grid grid-cols-2 gap-2">
-        <div
-          className={`min-w-0 rounded-lg border p-1.5 transition-colors ${stitchStyle.bgByOpacity[stitchBgOpacity]}`}
-        >
-          <div className="flex items-center justify-between gap-1">
-            <span
-              className={`text-[11px] font-semibold truncate ${
-                stitchBold ? 'text-white' : stitchStyle.accentTextClass
-              }`}
-            >
-              Stitch
-            </span>
-            <CounterMenuButton
-              menuId="stitch"
-              label="Stitch counter"
-              isOpen={openMenuId === 'stitch'}
-              onToggle={() => setOpenMenuId((cur) => (cur === 'stitch' ? null : 'stitch'))}
-              onClose={() => setOpenMenuId(null)}
-              tapDirection={counters.stitchTapDirection ?? 'up'}
-              onChangeTapDirection={(dir) => onCountersChange({ stitchTapDirection: dir })}
-              color={stitchColor}
-              onChangeColor={(c) => onCountersChange({ stitchColor: c })}
-              bgOpacity={stitchBgOpacity}
-              onChangeBgOpacity={(op) => onCountersChange({ stitchBgOpacity: op })}
-              boldSurface={stitchBold}
-              onReset={() => {
-                if (counters.stitchCount !== 1) {
-                  setPendingConfirm({ kind: 'reset-stitch' });
-                }
-              }}
-            />
-          </div>
-          <div className="mt-1 flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => onStepStitch(-1)}
-              aria-label="Decrease stitch count"
-              className="w-6 @[230px]:w-7 h-7 flex items-center justify-center rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer shrink-0"
-            >
-              <Minus className="w-3 h-3" />
-            </button>
-            <span
-              className={`flex-1 min-w-0 text-center text-base @[230px]:text-lg font-bold font-mono-tabular truncate ${
-                stitchBold ? 'text-white' : 'text-slate-900 dark:text-white'
-              }`}
-            >
-              {counters.stitchCount}
-            </span>
-            <button
-              type="button"
-              onClick={() => onStepStitch(1)}
-              aria-label="Increase stitch count"
-              className={`w-9 @[230px]:w-11 h-9 flex items-center justify-center rounded-md cursor-pointer shrink-0 ${
-                stitchBold
-                  ? 'bg-white text-slate-900 hover:bg-slate-100'
-                  : 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-slate-200'
-              }`}
-            >
-              <Plus className="w-4 h-4" />
-            </button>
-          </div>
-          <button
-            type="button"
-            onClick={() => onCursorChange({ linkStitchToCursor: !cursor.linkStitchToCursor })}
-            aria-pressed={cursor.linkStitchToCursor}
-            className={`mt-1.5 w-full h-6 px-1.5 rounded text-[10px] font-medium border transition-colors cursor-pointer truncate ${
-              cursor.linkStitchToCursor
-                ? stitchBold
-                  ? 'border-white/50 bg-white/20 text-white'
-                  : 'border-[#0F5C6E]/30 bg-[#0F5C6E]/10 text-[#0F5C6E] dark:border-sky-400/30 dark:bg-sky-400/15 dark:text-sky-300'
-                : stitchBold
-                ? 'border-white/30 text-white/80'
-                : 'border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400'
-            }`}
+      {/* Stitch & Repeat Counters — 2-up when Stitch Counter is on, or full-width Repeat card when Stitch Counter is off */}
+      {showStitchCounter ? (
+        <section className="p-2 @[260px]:p-2.5 grid grid-cols-2 gap-2">
+          <div
+            className={`min-w-0 rounded-lg border p-1.5 transition-colors ${stitchStyle.bgByOpacity[stitchBgOpacity]}`}
           >
-            {cursor.linkStitchToCursor ? 'Line linked' : 'Link line'}
-          </button>
-        </div>
-
-        <div
-          className={`min-w-0 rounded-lg border p-1.5 transition-colors ${repeatStyle.bgByOpacity[repeatBgOpacity]}`}
-        >
-          <div className="flex items-center justify-between gap-1">
-            <input
-              type="text"
-              aria-label="Repeat counter label"
-              value={counters.repeatLabel}
-              onChange={(e) => onCountersChange({ repeatLabel: e.target.value })}
-              className={`w-full min-w-0 text-[11px] font-semibold bg-transparent border-b border-transparent focus:border-slate-300 dark:focus:border-slate-600 focus:outline-none truncate ${
-                repeatBold ? 'text-white' : repeatStyle.accentTextClass
+            <div className="flex items-center justify-between gap-1">
+              <span
+                className={`text-[11px] font-semibold truncate ${
+                  stitchBold ? 'text-white' : stitchStyle.accentTextClass
+                }`}
+              >
+                Stitch
+              </span>
+              <CounterMenuButton
+                menuId="stitch"
+                label="Stitch counter"
+                isOpen={openMenuId === 'stitch'}
+                onToggle={() => setOpenMenuId((cur) => (cur === 'stitch' ? null : 'stitch'))}
+                onClose={() => setOpenMenuId(null)}
+                tapDirection={counters.stitchTapDirection ?? 'up'}
+                onChangeTapDirection={(dir) => onCountersChange({ stitchTapDirection: dir })}
+                color={stitchColor}
+                onChangeColor={(c) => onCountersChange({ stitchColor: c })}
+                bgOpacity={stitchBgOpacity}
+                onChangeBgOpacity={(op) => onCountersChange({ stitchBgOpacity: op })}
+                boldSurface={stitchBold}
+                onReset={() => {
+                  if (counters.stitchCount !== 1) {
+                    setPendingConfirm({ kind: 'reset-stitch' });
+                  }
+                }}
+              />
+            </div>
+            <div className="mt-1 flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => onStepStitch(-1)}
+                aria-label="Decrease stitch count"
+                className="w-6 @[230px]:w-7 h-7 flex items-center justify-center rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer shrink-0"
+              >
+                <Minus className="w-3 h-3" />
+              </button>
+              <span
+                className={`flex-1 min-w-0 text-center text-base @[230px]:text-lg font-bold font-mono-tabular truncate ${
+                  stitchBold ? 'text-white' : 'text-slate-900 dark:text-white'
+                }`}
+              >
+                {counters.stitchCount}
+              </span>
+              <button
+                type="button"
+                onClick={() => onStepStitch(1)}
+                aria-label="Increase stitch count"
+                className={`w-9 @[230px]:w-11 h-9 flex items-center justify-center rounded-md cursor-pointer shrink-0 ${
+                  stitchBold
+                    ? 'bg-white text-slate-900 hover:bg-slate-100'
+                    : 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-slate-200'
+                }`}
+              >
+                <Plus className="w-4 h-4" />
+              </button>
+            </div>
+            <button
+              type="button"
+              disabled={!showStitchLine}
+              onClick={() => onCursorChange({ linkStitchToCursor: !cursor.linkStitchToCursor })}
+              aria-pressed={showStitchLine && cursor.linkStitchToCursor}
+              title={
+                showStitchLine
+                  ? 'Move vertical stitch line when stepping stitches'
+                  : 'Stitch guide line is turned off in Preferences'
+              }
+              className={`mt-1.5 w-full h-6 px-1.5 rounded text-[10px] font-medium border transition-colors truncate ${
+                !showStitchLine
+                  ? 'opacity-45 cursor-not-allowed border-slate-200 dark:border-slate-800 text-slate-400'
+                  : cursor.linkStitchToCursor
+                  ? stitchBold
+                    ? 'cursor-pointer border-white/50 bg-white/20 text-white'
+                    : 'cursor-pointer border-[#0F5C6E]/30 bg-[#0F5C6E]/10 text-[#0F5C6E] dark:border-sky-400/30 dark:bg-sky-400/15 dark:text-sky-300'
+                  : stitchBold
+                  ? 'cursor-pointer border-white/30 text-white/80'
+                  : 'cursor-pointer border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400'
               }`}
-            />
-            <CounterMenuButton
-              menuId="repeat"
-              label="Repeat counter"
-              isOpen={openMenuId === 'repeat'}
-              onToggle={() => setOpenMenuId((cur) => (cur === 'repeat' ? null : 'repeat'))}
-              onClose={() => setOpenMenuId(null)}
-              tapDirection={counters.repeatTapDirection ?? 'up'}
-              onChangeTapDirection={(dir) => onCountersChange({ repeatTapDirection: dir })}
-              color={repeatColor}
-              onChangeColor={(c) => onCountersChange({ repeatColor: c })}
-              bgOpacity={repeatBgOpacity}
-              onChangeBgOpacity={(op) => onCountersChange({ repeatBgOpacity: op })}
-              boldSurface={repeatBold}
-              onReset={() => {
-                if (counters.repeatCount !== 1) {
-                  setPendingConfirm({ kind: 'reset-repeat' });
-                }
-              }}
-            />
+            >
+              {!showStitchLine
+                ? 'Line off'
+                : cursor.linkStitchToCursor
+                ? 'Line linked'
+                : 'Link line'}
+            </button>
           </div>
-          <div className="mt-1 flex items-center gap-1">
+
+          <div
+            className={`min-w-0 rounded-lg border p-1.5 transition-colors ${repeatStyle.bgByOpacity[repeatBgOpacity]}`}
+          >
+            <div className="flex items-center justify-between gap-1">
+              <input
+                type="text"
+                aria-label="Repeat counter label"
+                value={counters.repeatLabel}
+                onChange={(e) => onCountersChange({ repeatLabel: e.target.value })}
+                className={`w-full min-w-0 text-[11px] font-semibold bg-transparent border-b border-transparent focus:border-slate-300 dark:focus:border-slate-600 focus:outline-none truncate ${
+                  repeatBold ? 'text-white' : repeatStyle.accentTextClass
+                }`}
+              />
+              <CounterMenuButton
+                menuId="repeat"
+                label="Repeat counter"
+                isOpen={openMenuId === 'repeat'}
+                onToggle={() => setOpenMenuId((cur) => (cur === 'repeat' ? null : 'repeat'))}
+                onClose={() => setOpenMenuId(null)}
+                tapDirection={counters.repeatTapDirection ?? 'up'}
+                onChangeTapDirection={(dir) => onCountersChange({ repeatTapDirection: dir })}
+                color={repeatColor}
+                onChangeColor={(c) => onCountersChange({ repeatColor: c })}
+                bgOpacity={repeatBgOpacity}
+                onChangeBgOpacity={(op) => onCountersChange({ repeatBgOpacity: op })}
+                boldSurface={repeatBold}
+                onReset={() => {
+                  if (counters.repeatCount !== 1) {
+                    setPendingConfirm({ kind: 'reset-repeat' });
+                  }
+                }}
+              />
+            </div>
+            <div className="mt-1 flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => onCountersChange({ repeatCount: Math.max(0, counters.repeatCount - 1) })}
+                aria-label="Decrease repeat count"
+                className="w-6 @[230px]:w-7 h-7 flex items-center justify-center rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer shrink-0"
+              >
+                <Minus className="w-3 h-3" />
+              </button>
+              <span
+                className={`flex-1 min-w-0 text-center text-base @[230px]:text-lg font-bold font-mono-tabular truncate ${
+                  repeatBold ? 'text-white' : 'text-slate-900 dark:text-white'
+                }`}
+              >
+                {counters.repeatCount}
+              </span>
+              <button
+                type="button"
+                onClick={() => onCountersChange({ repeatCount: counters.repeatCount + 1 })}
+                aria-label="Increase repeat count"
+                className={`w-9 @[230px]:w-11 h-9 flex items-center justify-center rounded-md border cursor-pointer shrink-0 ${
+                  repeatBold
+                    ? 'border-white/30 bg-white text-slate-900 hover:bg-slate-100'
+                    : 'border-slate-300 dark:border-slate-600 bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white hover:bg-slate-200 dark:hover:bg-slate-700'
+                }`}
+              >
+                <Plus className="w-4 h-4" />
+              </button>
+            </div>
+            <div
+              className={`mt-1.5 h-6 flex items-center justify-between gap-1 text-[10px] ${
+                repeatBold ? 'text-white/85' : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              <span>Target</span>
+              <input
+                type="number"
+                inputMode="numeric"
+                min={1}
+                placeholder="—"
+                aria-label="Repeat target"
+                value={counters.repeatTarget ?? ''}
+                onChange={(e) =>
+                  onCountersChange({
+                    repeatTarget: e.target.value ? Math.max(1, parseInt(e.target.value, 10) || 1) : null,
+                  })
+                }
+                className={`no-spinners w-10 text-right font-mono-tabular bg-transparent border-b focus:outline-none ${
+                  repeatBold
+                    ? 'border-white/40 text-white placeholder:text-white/60 focus:border-white'
+                    : 'border-slate-200 dark:border-slate-700 focus:border-[#0F5C6E]'
+                }`}
+              />
+            </div>
+          </div>
+        </section>
+      ) : (
+        <section
+          className={`p-2 @[260px]:p-2.5 transition-colors ${
+            repeatBgOpacity > 15 || repeatColor !== 'slate'
+              ? repeatStyle.bgByOpacity[repeatBgOpacity]
+              : ''
+          }`}
+        >
+          <div className="flex items-center justify-between gap-1.5">
+            <div className="flex items-baseline gap-1.5 min-w-0 flex-1">
+              <input
+                type="text"
+                aria-label="Repeat counter label"
+                value={counters.repeatLabel}
+                onChange={(e) => onCountersChange({ repeatLabel: e.target.value })}
+                className={`min-w-0 flex-1 text-xs font-semibold bg-transparent border-b border-transparent focus:border-slate-300 dark:focus:border-slate-600 focus:outline-none truncate ${
+                  repeatBold ? 'text-white' : repeatStyle.accentTextClass
+                }`}
+              />
+              <span
+                className={`text-[11px] font-mono-tabular shrink-0 ${
+                  repeatBold ? 'text-white/80' : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                {counters.repeatTarget
+                  ? `/ ${counters.repeatTarget} · ${Math.min(
+                      100,
+                      Math.round((counters.repeatCount / counters.repeatTarget) * 100)
+                    )}%`
+                  : 'Open'}
+              </span>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <label className="sr-only" htmlFor="target-repeat-input">
+                Target repeats
+              </label>
+              <input
+                id="target-repeat-input"
+                type="number"
+                inputMode="numeric"
+                min={1}
+                placeholder="Goal"
+                value={counters.repeatTarget ?? ''}
+                onChange={(e) =>
+                  onCountersChange({
+                    repeatTarget: e.target.value ? Math.max(1, parseInt(e.target.value, 10) || 1) : null,
+                  })
+                }
+                className="no-spinners w-12 @[260px]:w-14 h-6 px-1.5 text-[11px] font-mono-tabular text-right rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-[#0F5C6E]"
+                title="Optional target repeats"
+              />
+              <CounterMenuButton
+                menuId="repeat"
+                label="Repeat counter"
+                isOpen={openMenuId === 'repeat'}
+                onToggle={() => setOpenMenuId((cur) => (cur === 'repeat' ? null : 'repeat'))}
+                onClose={() => setOpenMenuId(null)}
+                tapDirection={counters.repeatTapDirection ?? 'up'}
+                onChangeTapDirection={(dir) => onCountersChange({ repeatTapDirection: dir })}
+                color={repeatColor}
+                onChangeColor={(c) => onCountersChange({ repeatColor: c })}
+                bgOpacity={repeatBgOpacity}
+                onChangeBgOpacity={(op) => onCountersChange({ repeatBgOpacity: op })}
+                boldSurface={repeatBold}
+                onReset={() => {
+                  if (counters.repeatCount !== 1) {
+                    setPendingConfirm({ kind: 'reset-repeat' });
+                  }
+                }}
+              />
+            </div>
+          </div>
+
+          <div className="mt-1.5 flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => onCountersChange({ repeatCount: Math.max(0, counters.repeatCount - 1) })}
               aria-label="Decrease repeat count"
-              className="w-6 @[230px]:w-7 h-7 flex items-center justify-center rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer shrink-0"
+              className="w-8 @[260px]:w-9 h-8 @[260px]:h-9 flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-700 active:scale-[0.97] transition cursor-pointer shrink-0"
             >
-              <Minus className="w-3 h-3" />
+              <Minus className="w-3.5 h-3.5" />
             </button>
-            <span
-              className={`flex-1 min-w-0 text-center text-base @[230px]:text-lg font-bold font-mono-tabular truncate ${
-                repeatBold ? 'text-white' : 'text-slate-900 dark:text-white'
-              }`}
-            >
-              {counters.repeatCount}
-            </span>
+
+            <div className="flex-1 flex items-center justify-center min-w-0">
+              <input
+                type="number"
+                inputMode="numeric"
+                min={0}
+                aria-label="Current repeat count"
+                value={counters.repeatCount}
+                onChange={(e) =>
+                  onCountersChange({
+                    repeatCount: Math.max(0, parseInt(e.target.value, 10) || 0),
+                  })
+                }
+                className={`no-spinners w-full text-center text-xl @[260px]:text-2xl leading-none font-bold font-mono-tabular bg-transparent focus:outline-none ${
+                  repeatBold ? 'text-white' : 'text-slate-900 dark:text-white'
+                }`}
+              />
+            </div>
+
             <button
               type="button"
               onClick={() => onCountersChange({ repeatCount: counters.repeatCount + 1 })}
               aria-label="Increase repeat count"
-              className={`w-9 @[230px]:w-11 h-9 flex items-center justify-center rounded-md border cursor-pointer shrink-0 ${
+              className={`min-w-[54px] @[260px]:min-w-[68px] h-9 @[260px]:h-10 px-3 flex items-center justify-center rounded-lg font-semibold active:scale-[0.97] transition cursor-pointer shadow-xs shrink-0 ${
                 repeatBold
-                  ? 'border-white/30 bg-white text-slate-900 hover:bg-slate-100'
-                  : 'border-slate-300 dark:border-slate-600 bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-white hover:bg-slate-200 dark:hover:bg-slate-700'
+                  ? 'bg-white text-slate-900 hover:bg-slate-100'
+                  : repeatStyle.plusBtnClass
               }`}
             >
               <Plus className="w-4 h-4" />
             </button>
           </div>
-          <div
-            className={`mt-1.5 h-6 flex items-center justify-between gap-1 text-[10px] ${
-              repeatBold ? 'text-white/85' : 'text-slate-500 dark:text-slate-400'
-            }`}
-          >
-            <span>Target</span>
-            <input
-              type="number"
-              inputMode="numeric"
-              min={1}
-              placeholder="—"
-              aria-label="Repeat target"
-              value={counters.repeatTarget ?? ''}
-              onChange={(e) =>
-                onCountersChange({
-                  repeatTarget: e.target.value ? Math.max(1, parseInt(e.target.value, 10) || 1) : null,
-                })
-              }
-              className={`no-spinners w-10 text-right font-mono-tabular bg-transparent border-b focus:outline-none ${
-                repeatBold
-                  ? 'border-white/40 text-white placeholder:text-white/60 focus:border-white'
-                  : 'border-slate-200 dark:border-slate-700 focus:border-[#0F5C6E]'
-              }`}
-            />
-          </div>
-        </div>
-      </section>
+
+          {counters.repeatTarget && counters.repeatTarget > 0 && (
+            <div className="mt-1.5 h-1 w-full rounded-full bg-slate-200/70 dark:bg-slate-800 overflow-hidden">
+              <div
+                className={`h-full transition-all duration-150 ${
+                  repeatBold ? 'bg-white' : 'bg-[#0F5C6E] dark:bg-sky-400'
+                }`}
+                style={{
+                  width: `${Math.min(
+                    100,
+                    Math.round((counters.repeatCount / counters.repeatTarget) * 100)
+                  )}%`,
+                }}
+              />
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Extra Custom Counters (up to 5) — Condensed card + top-right dropdown menu */}
       <section className="p-2 @[260px]:p-2.5 space-y-1.5">
@@ -1643,43 +1800,49 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
         </div>
 
         {/* Directional Nudge Buttons */}
-        <div className="mt-1.5 grid grid-cols-4 gap-1.5">
-          <button
-            type="button"
-            disabled={cursor.locked}
-            onClick={() => onNudgeCursor(-cursor.stepXPercent, 0)}
-            aria-label="Nudge vertical cursor left"
-            className="h-8 flex items-center justify-center rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-          </button>
+        <div className={`mt-1.5 grid gap-1.5 ${showStitchLine ? 'grid-cols-4' : 'grid-cols-2'}`}>
+          {showStitchLine && (
+            <button
+              type="button"
+              disabled={cursor.locked}
+              onClick={() => onNudgeCursor(-cursor.stepXPercent, 0)}
+              aria-label="Nudge vertical cursor left"
+              className="h-8 flex items-center justify-center rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+            </button>
+          )}
           <button
             type="button"
             disabled={cursor.locked}
             onClick={() => onNudgeCursor(0, -cursor.stepYPercent)}
             aria-label="Nudge horizontal cursor up"
-            className="h-8 flex items-center justify-center rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
+            className="h-8 flex items-center justify-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 cursor-pointer text-[11px] font-medium"
           >
             <ArrowUp className="w-3.5 h-3.5" />
+            {!showStitchLine && <span>Row Up</span>}
           </button>
           <button
             type="button"
             disabled={cursor.locked}
             onClick={() => onNudgeCursor(0, cursor.stepYPercent)}
             aria-label="Nudge horizontal cursor down"
-            className="h-8 flex items-center justify-center rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
+            className="h-8 flex items-center justify-center gap-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 cursor-pointer text-[11px] font-medium"
           >
             <ArrowDown className="w-3.5 h-3.5" />
+            {!showStitchLine && <span>Row Down</span>}
           </button>
-          <button
-            type="button"
-            disabled={cursor.locked}
-            onClick={() => onNudgeCursor(cursor.stepXPercent, 0)}
-            aria-label="Nudge vertical cursor right"
-            className="h-8 flex items-center justify-center rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
-          >
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
+          {showStitchLine && (
+            <button
+              type="button"
+              disabled={cursor.locked}
+              onClick={() => onNudgeCursor(cursor.stepXPercent, 0)}
+              aria-label="Nudge vertical cursor right"
+              className="h-8 flex items-center justify-center rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 cursor-pointer"
+            >
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
 
         {showCursorTuning && (
@@ -1827,40 +1990,42 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
             </div>
 
             {/* Stitch Step Distance (%) */}
-            <div className={tuningLocked ? 'opacity-55' : ''}>
-              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-400">
-                <label htmlFor="tune-step-x">Stitch Step</label>
-                <div className="inline-flex items-center gap-1">
-                  <input
-                    id="tune-step-x"
-                    type="number"
-                    min={0.1}
-                    max={50}
-                    step={0.05}
-                    disabled={tuningLocked}
-                    value={cursor.stepXPercent}
-                    onChange={(e) => {
-                      const val = parseFloat(e.target.value);
-                      if (!Number.isNaN(val)) {
-                        onCursorChange({ stepXPercent: clampTunePercent(val, 0.1, 50) });
-                      }
-                    }}
-                    className="no-spinners w-14 h-6 px-1 text-right text-[11px] font-mono-tabular rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#0F5C6E]"
-                  />
-                  <span className="font-mono-tabular text-[10px]">%</span>
+            {showStitchLine && (
+              <div className={tuningLocked ? 'opacity-55' : ''}>
+                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-400">
+                  <label htmlFor="tune-step-x">Stitch Step</label>
+                  <div className="inline-flex items-center gap-1">
+                    <input
+                      id="tune-step-x"
+                      type="number"
+                      min={0.1}
+                      max={50}
+                      step={0.05}
+                      disabled={tuningLocked}
+                      value={cursor.stepXPercent}
+                      onChange={(e) => {
+                        const val = parseFloat(e.target.value);
+                        if (!Number.isNaN(val)) {
+                          onCursorChange({ stepXPercent: clampTunePercent(val, 0.1, 50) });
+                        }
+                      }}
+                      className="no-spinners w-14 h-6 px-1 text-right text-[11px] font-mono-tabular rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#0F5C6E]"
+                    />
+                    <span className="font-mono-tabular text-[10px]">%</span>
+                  </div>
                 </div>
+                <input
+                  type="range"
+                  min={0.2}
+                  max={15}
+                  step={0.05}
+                  disabled={tuningLocked}
+                  value={Math.min(15, cursor.stepXPercent)}
+                  onChange={(e) => onCursorChange({ stepXPercent: parseFloat(e.target.value) })}
+                  className="mt-0.5 w-full accent-[#0F5C6E] disabled:cursor-not-allowed"
+                />
               </div>
-              <input
-                type="range"
-                min={0.2}
-                max={15}
-                step={0.05}
-                disabled={tuningLocked}
-                value={Math.min(15, cursor.stepXPercent)}
-                onChange={(e) => onCursorChange({ stepXPercent: parseFloat(e.target.value) })}
-                className="mt-0.5 w-full accent-[#0F5C6E] disabled:cursor-not-allowed"
-              />
-            </div>
+            )}
 
             {/* Row Indicator Band Height (%) */}
             <div className={tuningLocked ? 'opacity-55' : ''}>
@@ -1899,40 +2064,42 @@ export const CounterPanel: React.FC<CounterPanelProps> = ({
             </div>
 
             {/* Stitch Indicator Band Width (%) */}
-            <div className={tuningLocked ? 'opacity-55' : ''}>
-              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-400">
-                <label htmlFor="tune-band-w">Stitch Band</label>
-                <div className="inline-flex items-center gap-1">
-                  <input
-                    id="tune-band-w"
-                    type="number"
-                    min={0.2}
-                    max={25}
-                    step={0.05}
-                    disabled={tuningLocked}
-                    value={bandWidthPercent}
-                    onChange={(e) => {
-                      const val = parseFloat(e.target.value);
-                      if (!Number.isNaN(val)) {
-                        onCursorChange({ bandWidthPercent: clampTunePercent(val, 0.2, 25) });
-                      }
-                    }}
-                    className="no-spinners w-14 h-6 px-1 text-right text-[11px] font-mono-tabular rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#0F5C6E]"
-                  />
-                  <span className="font-mono-tabular text-[10px]">%</span>
+            {showStitchLine && (
+              <div className={tuningLocked ? 'opacity-55' : ''}>
+                <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-400">
+                  <label htmlFor="tune-band-w">Stitch Band</label>
+                  <div className="inline-flex items-center gap-1">
+                    <input
+                      id="tune-band-w"
+                      type="number"
+                      min={0.2}
+                      max={25}
+                      step={0.05}
+                      disabled={tuningLocked}
+                      value={bandWidthPercent}
+                      onChange={(e) => {
+                        const val = parseFloat(e.target.value);
+                        if (!Number.isNaN(val)) {
+                          onCursorChange({ bandWidthPercent: clampTunePercent(val, 0.2, 25) });
+                        }
+                      }}
+                      className="no-spinners w-14 h-6 px-1 text-right text-[11px] font-mono-tabular rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:border-[#0F5C6E]"
+                    />
+                    <span className="font-mono-tabular text-[10px]">%</span>
+                  </div>
                 </div>
+                <input
+                  type="range"
+                  min={0.4}
+                  max={12}
+                  step={0.05}
+                  disabled={tuningLocked}
+                  value={Math.min(12, bandWidthPercent)}
+                  onChange={(e) => onCursorChange({ bandWidthPercent: parseFloat(e.target.value) })}
+                  className="mt-0.5 w-full accent-[#0F5C6E] disabled:cursor-not-allowed"
+                />
               </div>
-              <input
-                type="range"
-                min={0.4}
-                max={12}
-                step={0.05}
-                disabled={tuningLocked}
-                value={Math.min(12, bandWidthPercent)}
-                onChange={(e) => onCursorChange({ bandWidthPercent: parseFloat(e.target.value) })}
-                className="mt-0.5 w-full accent-[#0F5C6E] disabled:cursor-not-allowed"
-              />
-            </div>
+            )}
           </div>
         )}
       </section>

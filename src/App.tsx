@@ -25,6 +25,7 @@ import {
 import { CollapsedNotesStrip, NotesPanel } from './components/NotesPanel';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PatternCanvas } from './components/PatternCanvas';
+import { PreferencesModal } from './components/PreferencesModal';
 import { ProjectLibraryModal } from './components/ProjectLibraryModal';
 import { ProjectsModal } from './components/ProjectsModal';
 import { QuickSwitchToolbar } from './components/QuickSwitchToolbar';
@@ -34,18 +35,25 @@ import { useAutoSavePattern } from './hooks/useAutoSavePattern';
 import {
   AuthUser,
   CopiedPatternClip,
+  CounterBgOpacity,
   CounterState,
+  CounterSurfaceColor,
+  CursorColor,
   CursorState,
   CustomGridData,
   DEFAULT_COUNTER_STATE,
   DEFAULT_CURSOR_STATE,
   DEFAULT_USER_PREFERENCES,
+  DefaultRowDirectionOption,
   ImageCropRect,
   KnittingProject,
   LibraryFolder,
   PatternNote,
   PatternProject,
+  PdfExportMarginPref,
+  PdfExportPageSizePref,
   ProjectPatternStateSnapshot,
+  TapCountDirection,
   UserPreferences,
 } from './types/pattern';
 import {
@@ -213,6 +221,37 @@ export default function App() {
   const [focusMode, setFocusMode] = useState<boolean>(
     Boolean(DEFAULT_USER_PREFERENCES.focusMode)
   );
+  const [prefDefaults, setPrefDefaults] = useState<{
+    showStitchCounter: boolean;
+    showStitchLine: boolean;
+    defaultCounterBgOpacity: CounterBgOpacity;
+    defaultRowColor: CounterSurfaceColor;
+    defaultStitchColor: CounterSurfaceColor;
+    defaultRepeatColor: CounterSurfaceColor;
+    defaultTapDirection: TapCountDirection;
+    defaultCursorColor: CursorColor;
+    defaultLineOpacity: number;
+    defaultShowCenterLine: boolean;
+    defaultRowDirection: DefaultRowDirectionOption;
+    defaultLinkRowToCursor: boolean;
+    defaultPdfPageSize: PdfExportPageSizePref;
+    defaultPdfMarginWidth: PdfExportMarginPref;
+  }>(() => ({
+    showStitchCounter: DEFAULT_USER_PREFERENCES.showStitchCounter,
+    showStitchLine: DEFAULT_USER_PREFERENCES.showStitchLine,
+    defaultCounterBgOpacity: DEFAULT_USER_PREFERENCES.defaultCounterBgOpacity,
+    defaultRowColor: DEFAULT_USER_PREFERENCES.defaultRowColor,
+    defaultStitchColor: DEFAULT_USER_PREFERENCES.defaultStitchColor,
+    defaultRepeatColor: DEFAULT_USER_PREFERENCES.defaultRepeatColor,
+    defaultTapDirection: DEFAULT_USER_PREFERENCES.defaultTapDirection,
+    defaultCursorColor: DEFAULT_USER_PREFERENCES.defaultCursorColor,
+    defaultLineOpacity: DEFAULT_USER_PREFERENCES.defaultLineOpacity,
+    defaultShowCenterLine: DEFAULT_USER_PREFERENCES.defaultShowCenterLine,
+    defaultRowDirection: DEFAULT_USER_PREFERENCES.defaultRowDirection,
+    defaultLinkRowToCursor: DEFAULT_USER_PREFERENCES.defaultLinkRowToCursor,
+    defaultPdfPageSize: DEFAULT_USER_PREFERENCES.defaultPdfPageSize,
+    defaultPdfMarginWidth: DEFAULT_USER_PREFERENCES.defaultPdfMarginWidth,
+  }));
   const [mobileSheet, setMobileSheet] = useState<MobileSheet>('none');
   const [isLibraryOpen, setIsLibraryOpen] = useState(false);
   const [isProjectsOpen, setIsProjectsOpen] = useState(false);
@@ -225,6 +264,7 @@ export default function App() {
   } | null>(null);
   const [isTutorialOpen, setIsTutorialOpen] = useState(false);
   const [isAccountOpen, setIsAccountOpen] = useState(false);
+  const [isPreferencesOpen, setIsPreferencesOpen] = useState(false);
   const [isExportModalOpen, setIsExportModalOpen] = useState(false);
   const [isCalibratingBox, setIsCalibratingBox] = useState(false);
   const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
@@ -321,13 +361,33 @@ export default function App() {
         ? Math.max(0.75, Math.min(1.35, Number(prefs.uiScale.toFixed(2))))
         : 1
     );
-    setRightRailMode(prefs.rightRailMode === 'notes' ? 'notes' : 'counters');
+    setRightRailMode(
+      prefs.rightRailMode === 'notes' || prefs.rightRailMode === 'counters'
+        ? prefs.rightRailMode
+        : 'split'
+    );
     const nextFocus = Boolean(prefs.focusMode);
     setFocusMode(nextFocus);
     setCountersCollapsed(nextFocus ? true : Boolean(prefs.countersCollapsed));
     setNotesCollapsed(nextFocus ? true : Boolean(prefs.notesCollapsed));
     setShowCursorTuning(Boolean(prefs.showCursorTuning));
     setShowNoteMarkers(prefs.showNoteMarkers !== false);
+    setPrefDefaults({
+      showStitchCounter: prefs.showStitchCounter !== false,
+      showStitchLine: prefs.showStitchLine !== false,
+      defaultCounterBgOpacity: prefs.defaultCounterBgOpacity,
+      defaultRowColor: prefs.defaultRowColor,
+      defaultStitchColor: prefs.defaultStitchColor,
+      defaultRepeatColor: prefs.defaultRepeatColor,
+      defaultTapDirection: prefs.defaultTapDirection,
+      defaultCursorColor: prefs.defaultCursorColor,
+      defaultLineOpacity: prefs.defaultLineOpacity,
+      defaultShowCenterLine: prefs.defaultShowCenterLine,
+      defaultRowDirection: prefs.defaultRowDirection,
+      defaultLinkRowToCursor: prefs.defaultLinkRowToCursor,
+      defaultPdfPageSize: prefs.defaultPdfPageSize,
+      defaultPdfMarginWidth: prefs.defaultPdfMarginWidth,
+    });
   }, []);
 
   const currentUserId = currentUser?.id ?? null;
@@ -338,12 +398,13 @@ export default function App() {
     const nextPrefs: UserPreferences = {
       theme,
       uiScale: Math.max(0.75, Math.min(1.35, Number(uiScale.toFixed(2)))),
-      rightRailMode: rightRailMode === 'notes' ? 'notes' : 'counters',
+      rightRailMode,
       countersCollapsed,
       notesCollapsed,
       showCursorTuning,
       showNoteMarkers,
       focusMode,
+      ...prefDefaults,
     };
     setStoredUserPreferences(currentUserId, nextPrefs);
     const timer = window.setTimeout(() => {
@@ -366,6 +427,7 @@ export default function App() {
     showCursorTuning,
     showNoteMarkers,
     focusMode,
+    prefDefaults,
   ]);
 
   const handleToggleFocusMode = useCallback(() => {
@@ -797,7 +859,17 @@ export default function App() {
     const initialCursor: CursorState = {
       ...DEFAULT_CURSOR_STATE,
       yPercent: isPdf ? 20 : 50,
-      rowDirection: isPdf ? 'top-down' : 'bottom-up',
+      rowDirection:
+        prefDefaults.defaultRowDirection === 'auto'
+          ? isPdf
+            ? 'top-down'
+            : 'bottom-up'
+          : prefDefaults.defaultRowDirection,
+      color: prefDefaults.defaultCursorColor,
+      lineOpacity: prefDefaults.defaultLineOpacity,
+      showCenterLine: prefDefaults.defaultShowCenterLine,
+      linkRowToCursor: prefDefaults.defaultLinkRowToCursor,
+      showVertical: prefDefaults.showStitchLine,
     };
     const initialCounters: CounterState = {
       ...DEFAULT_COUNTER_STATE,
@@ -805,6 +877,15 @@ export default function App() {
       targetRows: null,
       stitchCount: 1,
       targetStitches: null,
+      rowColor: prefDefaults.defaultRowColor,
+      stitchColor: prefDefaults.defaultStitchColor,
+      repeatColor: prefDefaults.defaultRepeatColor,
+      rowBgOpacity: prefDefaults.defaultCounterBgOpacity,
+      stitchBgOpacity: prefDefaults.defaultCounterBgOpacity,
+      repeatBgOpacity: prefDefaults.defaultCounterBgOpacity,
+      rowTapDirection: prefDefaults.defaultTapDirection,
+      stitchTapDirection: prefDefaults.defaultTapDirection,
+      repeatTapDirection: prefDefaults.defaultTapDirection,
     };
 
     const serverMeta = await uploadPatternToServer({
@@ -942,9 +1023,16 @@ export default function App() {
       stepYPercent: rendered.stepYPercent,
       bandHeightPercent: rendered.stepYPercent,
       bandWidthPercent: rendered.stepXPercent,
-      rowDirection: 'bottom-up',
+      rowDirection:
+        prefDefaults.defaultRowDirection === 'auto'
+          ? 'bottom-up'
+          : prefDefaults.defaultRowDirection,
       showHorizontal: true,
-      showVertical: true,
+      showVertical: prefDefaults.showStitchLine,
+      color: prefDefaults.defaultCursorColor,
+      lineOpacity: prefDefaults.defaultLineOpacity,
+      showCenterLine: prefDefaults.defaultShowCenterLine,
+      linkRowToCursor: prefDefaults.defaultLinkRowToCursor,
     };
     const initialCounters: CounterState = {
       ...DEFAULT_COUNTER_STATE,
@@ -952,6 +1040,15 @@ export default function App() {
       targetRows: rows,
       stitchCount: 1,
       targetStitches: cols,
+      rowColor: prefDefaults.defaultRowColor,
+      stitchColor: prefDefaults.defaultStitchColor,
+      repeatColor: prefDefaults.defaultRepeatColor,
+      rowBgOpacity: prefDefaults.defaultCounterBgOpacity,
+      stitchBgOpacity: prefDefaults.defaultCounterBgOpacity,
+      repeatBgOpacity: prefDefaults.defaultCounterBgOpacity,
+      rowTapDirection: prefDefaults.defaultTapDirection,
+      stitchTapDirection: prefDefaults.defaultTapDirection,
+      repeatTapDirection: prefDefaults.defaultTapDirection,
     };
 
     const serverMeta = await uploadPatternToServer({
@@ -1205,9 +1302,16 @@ export default function App() {
       ...DEFAULT_CURSOR_STATE,
       xPercent: 50,
       yPercent: 50,
-      rowDirection: 'bottom-up',
+      rowDirection:
+        prefDefaults.defaultRowDirection === 'auto'
+          ? 'bottom-up'
+          : prefDefaults.defaultRowDirection,
       showHorizontal: true,
-      showVertical: true,
+      showVertical: prefDefaults.showStitchLine,
+      color: prefDefaults.defaultCursorColor,
+      lineOpacity: prefDefaults.defaultLineOpacity,
+      showCenterLine: prefDefaults.defaultShowCenterLine,
+      linkRowToCursor: prefDefaults.defaultLinkRowToCursor,
     };
     const initialCounters: CounterState = {
       ...DEFAULT_COUNTER_STATE,
@@ -1215,6 +1319,15 @@ export default function App() {
       targetRows: null,
       stitchCount: 1,
       targetStitches: null,
+      rowColor: prefDefaults.defaultRowColor,
+      stitchColor: prefDefaults.defaultStitchColor,
+      repeatColor: prefDefaults.defaultRepeatColor,
+      rowBgOpacity: prefDefaults.defaultCounterBgOpacity,
+      stitchBgOpacity: prefDefaults.defaultCounterBgOpacity,
+      repeatBgOpacity: prefDefaults.defaultCounterBgOpacity,
+      rowTapDirection: prefDefaults.defaultTapDirection,
+      stitchTapDirection: prefDefaults.defaultTapDirection,
+      repeatTapDirection: prefDefaults.defaultTapDirection,
     };
 
     const serverMeta = await uploadPatternToServer({
@@ -1801,9 +1914,26 @@ export default function App() {
     setShowCursorTuning(DEFAULT_USER_PREFERENCES.showCursorTuning);
     setShowNoteMarkers(DEFAULT_USER_PREFERENCES.showNoteMarkers);
     setFocusMode(Boolean(DEFAULT_USER_PREFERENCES.focusMode));
+    setPrefDefaults({
+      showStitchCounter: DEFAULT_USER_PREFERENCES.showStitchCounter,
+      showStitchLine: DEFAULT_USER_PREFERENCES.showStitchLine,
+      defaultCounterBgOpacity: DEFAULT_USER_PREFERENCES.defaultCounterBgOpacity,
+      defaultRowColor: DEFAULT_USER_PREFERENCES.defaultRowColor,
+      defaultStitchColor: DEFAULT_USER_PREFERENCES.defaultStitchColor,
+      defaultRepeatColor: DEFAULT_USER_PREFERENCES.defaultRepeatColor,
+      defaultTapDirection: DEFAULT_USER_PREFERENCES.defaultTapDirection,
+      defaultCursorColor: DEFAULT_USER_PREFERENCES.defaultCursorColor,
+      defaultLineOpacity: DEFAULT_USER_PREFERENCES.defaultLineOpacity,
+      defaultShowCenterLine: DEFAULT_USER_PREFERENCES.defaultShowCenterLine,
+      defaultRowDirection: DEFAULT_USER_PREFERENCES.defaultRowDirection,
+      defaultLinkRowToCursor: DEFAULT_USER_PREFERENCES.defaultLinkRowToCursor,
+      defaultPdfPageSize: DEFAULT_USER_PREFERENCES.defaultPdfPageSize,
+      defaultPdfMarginWidth: DEFAULT_USER_PREFERENCES.defaultPdfMarginWidth,
+    });
     preFocusPanelsRef.current = null;
     setRightRailMode('split');
     setIsAccountOpen(false);
+    setIsPreferencesOpen(false);
     setIsLibraryOpen(false);
     setIsProjectsOpen(false);
     if (window.location.pathname !== '/') {
@@ -1811,6 +1941,140 @@ export default function App() {
       setRoutePath('/');
     }
   };
+
+  const handleChangePreferences = useCallback(
+    (patch: Partial<UserPreferences>) => {
+      if (patch.theme !== undefined) setTheme(patch.theme);
+      if (patch.uiScale !== undefined) setUiScale(patch.uiScale);
+      if (patch.rightRailMode !== undefined) setRightRailMode(patch.rightRailMode);
+      if (patch.countersCollapsed !== undefined) setCountersCollapsed(patch.countersCollapsed);
+      if (patch.notesCollapsed !== undefined) setNotesCollapsed(patch.notesCollapsed);
+      if (patch.showCursorTuning !== undefined) setShowCursorTuning(patch.showCursorTuning);
+      if (patch.showNoteMarkers !== undefined) setShowNoteMarkers(patch.showNoteMarkers);
+      if (patch.focusMode !== undefined) setFocusMode(patch.focusMode);
+
+      setPrefDefaults((prev) => ({
+        showStitchCounter:
+          patch.showStitchCounter !== undefined ? patch.showStitchCounter : prev.showStitchCounter,
+        showStitchLine:
+          patch.showStitchLine !== undefined ? patch.showStitchLine : prev.showStitchLine,
+        defaultCounterBgOpacity:
+          patch.defaultCounterBgOpacity !== undefined
+            ? patch.defaultCounterBgOpacity
+            : prev.defaultCounterBgOpacity,
+        defaultRowColor:
+          patch.defaultRowColor !== undefined ? patch.defaultRowColor : prev.defaultRowColor,
+        defaultStitchColor:
+          patch.defaultStitchColor !== undefined
+            ? patch.defaultStitchColor
+            : prev.defaultStitchColor,
+        defaultRepeatColor:
+          patch.defaultRepeatColor !== undefined
+            ? patch.defaultRepeatColor
+            : prev.defaultRepeatColor,
+        defaultTapDirection:
+          patch.defaultTapDirection !== undefined
+            ? patch.defaultTapDirection
+            : prev.defaultTapDirection,
+        defaultCursorColor:
+          patch.defaultCursorColor !== undefined
+            ? patch.defaultCursorColor
+            : prev.defaultCursorColor,
+        defaultLineOpacity:
+          patch.defaultLineOpacity !== undefined
+            ? patch.defaultLineOpacity
+            : prev.defaultLineOpacity,
+        defaultShowCenterLine:
+          patch.defaultShowCenterLine !== undefined
+            ? patch.defaultShowCenterLine
+            : prev.defaultShowCenterLine,
+        defaultRowDirection:
+          patch.defaultRowDirection !== undefined
+            ? patch.defaultRowDirection
+            : prev.defaultRowDirection,
+        defaultLinkRowToCursor:
+          patch.defaultLinkRowToCursor !== undefined
+            ? patch.defaultLinkRowToCursor
+            : prev.defaultLinkRowToCursor,
+        defaultPdfPageSize:
+          patch.defaultPdfPageSize !== undefined
+            ? patch.defaultPdfPageSize
+            : prev.defaultPdfPageSize,
+        defaultPdfMarginWidth:
+          patch.defaultPdfMarginWidth !== undefined
+            ? patch.defaultPdfMarginWidth
+            : prev.defaultPdfMarginWidth,
+      }));
+
+      if (patch.showStitchLine === true) {
+        updateActiveProject((proj) =>
+          proj.cursor.showVertical
+            ? proj
+            : { ...proj, cursor: { ...proj.cursor, showVertical: true } }
+        );
+      }
+    },
+    [updateActiveProject]
+  );
+
+  const handleApplyDefaultsToActivePattern = useCallback(() => {
+    updateActiveProject((proj) => ({
+      ...proj,
+      cursor: {
+        ...proj.cursor,
+        color: prefDefaults.defaultCursorColor,
+        lineOpacity: prefDefaults.defaultLineOpacity,
+        showCenterLine: prefDefaults.defaultShowCenterLine,
+        linkRowToCursor: prefDefaults.defaultLinkRowToCursor,
+        showVertical: prefDefaults.showStitchLine,
+        rowDirection:
+          prefDefaults.defaultRowDirection === 'auto'
+            ? proj.cursor.rowDirection
+            : prefDefaults.defaultRowDirection,
+      },
+      counters: {
+        ...proj.counters,
+        rowBgOpacity: prefDefaults.defaultCounterBgOpacity,
+        stitchBgOpacity: prefDefaults.defaultCounterBgOpacity,
+        repeatBgOpacity: prefDefaults.defaultCounterBgOpacity,
+        rowColor: prefDefaults.defaultRowColor,
+        stitchColor: prefDefaults.defaultStitchColor,
+        repeatColor: prefDefaults.defaultRepeatColor,
+        rowTapDirection: prefDefaults.defaultTapDirection,
+        stitchTapDirection: prefDefaults.defaultTapDirection,
+        repeatTapDirection: prefDefaults.defaultTapDirection,
+        extraCounters: proj.counters.extraCounters.map((ec) => ({
+          ...ec,
+          bgOpacity: prefDefaults.defaultCounterBgOpacity,
+          tapDirection: prefDefaults.defaultTapDirection,
+        })),
+      },
+    }));
+    showToast('Applied your default counter & guide settings to the current pattern.');
+  }, [prefDefaults, showToast, updateActiveProject]);
+
+  const handleResetPreferencesDefaults = useCallback(() => {
+    setTheme(DEFAULT_USER_PREFERENCES.theme);
+    setUiScale(DEFAULT_USER_PREFERENCES.uiScale);
+    setShowNoteMarkers(DEFAULT_USER_PREFERENCES.showNoteMarkers);
+    setPrefDefaults({
+      showStitchCounter: DEFAULT_USER_PREFERENCES.showStitchCounter,
+      showStitchLine: DEFAULT_USER_PREFERENCES.showStitchLine,
+      defaultCounterBgOpacity: DEFAULT_USER_PREFERENCES.defaultCounterBgOpacity,
+      defaultRowColor: DEFAULT_USER_PREFERENCES.defaultRowColor,
+      defaultStitchColor: DEFAULT_USER_PREFERENCES.defaultStitchColor,
+      defaultRepeatColor: DEFAULT_USER_PREFERENCES.defaultRepeatColor,
+      defaultTapDirection: DEFAULT_USER_PREFERENCES.defaultTapDirection,
+      defaultCursorColor: DEFAULT_USER_PREFERENCES.defaultCursorColor,
+      defaultLineOpacity: DEFAULT_USER_PREFERENCES.defaultLineOpacity,
+      defaultShowCenterLine: DEFAULT_USER_PREFERENCES.defaultShowCenterLine,
+      defaultRowDirection: DEFAULT_USER_PREFERENCES.defaultRowDirection,
+      defaultLinkRowToCursor: DEFAULT_USER_PREFERENCES.defaultLinkRowToCursor,
+      defaultPdfPageSize: DEFAULT_USER_PREFERENCES.defaultPdfPageSize,
+      defaultPdfMarginWidth: DEFAULT_USER_PREFERENCES.defaultPdfMarginWidth,
+    });
+    showToast('Preferences reset to Rowline defaults.');
+  }, [showToast]);
 
   const handleCursorChange = useCallback(
     (patch: Partial<CursorState>) => {
@@ -2011,17 +2275,21 @@ export default function App() {
         e.preventDefault();
         handleStepRow(-1);
       } else if (e.key === 'ArrowLeft') {
-        e.preventDefault();
-        handleNudgeCursor(-activeProject.cursor.stepXPercent, 0);
+        if (prefDefaults.showStitchLine) {
+          e.preventDefault();
+          handleNudgeCursor(-activeProject.cursor.stepXPercent, 0);
+        }
       } else if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        handleNudgeCursor(activeProject.cursor.stepXPercent, 0);
+        if (prefDefaults.showStitchLine) {
+          e.preventDefault();
+          handleNudgeCursor(activeProject.cursor.stepXPercent, 0);
+        }
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeProject, currentUser, handleNudgeCursor, handleStepRow]);
+  }, [activeProject, currentUser, handleNudgeCursor, handleStepRow, prefDefaults.showStitchLine]);
 
   const onQuickFileInput = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -2142,6 +2410,7 @@ export default function App() {
           onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
           onOpenAdmin={() => void navigateTo('/admin')}
           onOpenAccount={() => setIsAccountOpen(true)}
+          onOpenPreferences={() => setIsPreferencesOpen(true)}
           onExportPdf={handleExportPdf}
         />
       )}
@@ -2181,6 +2450,7 @@ export default function App() {
               canSaveThumbnail={activeProject.isOwner !== false}
               canSavePageThumbnail={activeProject.sourceType === 'pdf'}
               showNoteMarkers={showNoteMarkers}
+              showStitchLine={prefDefaults.showStitchLine}
               isCurrentPagePinned={
                 activeProject.sourceType === 'pdf' &&
                 pinnedPatternIds.includes(
@@ -2314,6 +2584,7 @@ export default function App() {
                 <CollapsedCountersStrip
                   counters={activeProject.counters}
                   layout="vertical"
+                  showStitchCounter={prefDefaults.showStitchCounter}
                   onStepRow={handleStepRow}
                   onStepStitch={handleStepStitch}
                   onCountersChange={handleCountersChange}
@@ -2351,6 +2622,10 @@ export default function App() {
                   cursor={activeProject.cursor}
                   isCalibratingBox={isCalibratingBox}
                   showCursorTuning={showCursorTuning}
+                  showStitchCounter={prefDefaults.showStitchCounter}
+                  showStitchLine={prefDefaults.showStitchLine}
+                  defaultCounterBgOpacity={prefDefaults.defaultCounterBgOpacity}
+                  defaultTapDirection={prefDefaults.defaultTapDirection}
                   onToggleCursorTuning={() => setShowCursorTuning((v) => !v)}
                   onStartBoxCalibration={() => setIsCalibratingBox((v) => !v)}
                   onStepRow={handleStepRow}
@@ -2459,6 +2734,7 @@ export default function App() {
                   <CollapsedCountersStrip
                     counters={activeProject.counters}
                     layout={focusMode ? 'vertical' : 'horizontal'}
+                    showStitchCounter={prefDefaults.showStitchCounter}
                     onStepRow={handleStepRow}
                     onStepStitch={handleStepStitch}
                     onCountersChange={handleCountersChange}
@@ -2469,6 +2745,10 @@ export default function App() {
                     cursor={activeProject.cursor}
                     isCalibratingBox={isCalibratingBox}
                     showCursorTuning={showCursorTuning}
+                    showStitchCounter={prefDefaults.showStitchCounter}
+                    showStitchLine={prefDefaults.showStitchLine}
+                    defaultCounterBgOpacity={prefDefaults.defaultCounterBgOpacity}
+                    defaultTapDirection={prefDefaults.defaultTapDirection}
                     onToggleCursorTuning={() => setShowCursorTuning((v) => !v)}
                     onStartBoxCalibration={() => setIsCalibratingBox((v) => !v)}
                     onStepRow={handleStepRow}
@@ -2557,17 +2837,43 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => handleStepStitch(1)}
-            aria-label="Increase stitch count"
-            className="min-h-[44px] px-2.5 flex flex-col items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 active:scale-[0.96] cursor-pointer"
-          >
-            <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400 leading-none">ST +1</span>
-            <span className="text-sm font-bold font-mono-tabular text-slate-900 dark:text-white leading-tight">
-              {activeProject.counters.stitchCount}
-            </span>
-          </button>
+          {prefDefaults.showStitchCounter ? (
+            <button
+              type="button"
+              onClick={() => handleStepStitch(1)}
+              aria-label="Increase stitch count"
+              className="min-h-[44px] px-2.5 flex flex-col items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 active:scale-[0.96] cursor-pointer"
+            >
+              <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400 leading-none">
+                ST +1
+              </span>
+              <span className="text-sm font-bold font-mono-tabular text-slate-900 dark:text-white leading-tight">
+                {activeProject.counters.stitchCount}
+              </span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() =>
+                handleCountersChange({
+                  repeatCount: Math.max(
+                    0,
+                    activeProject.counters.repeatCount +
+                      (activeProject.counters.repeatTapDirection === 'down' ? -1 : 1)
+                  ),
+                })
+              }
+              aria-label={`Step ${activeProject.counters.repeatLabel || 'Repeat'} counter`}
+              className="min-h-[44px] px-2.5 flex flex-col items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 active:scale-[0.96] cursor-pointer"
+            >
+              <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400 leading-none uppercase truncate max-w-[52px]">
+                {activeProject.counters.repeatLabel || 'REP'}
+              </span>
+              <span className="text-sm font-bold font-mono-tabular text-slate-900 dark:text-white leading-tight">
+                {activeProject.counters.repeatCount}
+              </span>
+            </button>
+          )}
 
           {!focusMode && (
             <>
@@ -2658,6 +2964,10 @@ export default function App() {
                   cursor={activeProject.cursor}
                   isCalibratingBox={isCalibratingBox}
                   showCursorTuning={showCursorTuning}
+                  showStitchCounter={prefDefaults.showStitchCounter}
+                  showStitchLine={prefDefaults.showStitchLine}
+                  defaultCounterBgOpacity={prefDefaults.defaultCounterBgOpacity}
+                  defaultTapDirection={prefDefaults.defaultTapDirection}
                   onToggleCursorTuning={() => setShowCursorTuning((v) => !v)}
                   onStartBoxCalibration={() => {
                     setIsCalibratingBox((v) => !v);
@@ -2820,10 +3130,32 @@ export default function App() {
         hasAdmin={hasAdmin}
         uiScale={uiScale}
         onChangeUiScale={setUiScale}
+        onOpenPreferences={() => setIsPreferencesOpen(true)}
         onClose={() => setIsAccountOpen(false)}
         onUserUpdated={(updated) => setCurrentUser(updated)}
         onOpenAdmin={() => void navigateTo('/admin')}
         onLogout={handleLogout}
+      />
+
+      {/* User Preferences & Counter/Guide Defaults Modal */}
+      <PreferencesModal
+        isOpen={isPreferencesOpen}
+        preferences={{
+          theme,
+          uiScale,
+          rightRailMode,
+          countersCollapsed,
+          notesCollapsed,
+          showCursorTuning,
+          showNoteMarkers,
+          focusMode,
+          ...prefDefaults,
+        }}
+        activePatternName={activeProject.name}
+        onChangePreferences={handleChangePreferences}
+        onApplyDefaultsToActivePattern={handleApplyDefaultsToActivePattern}
+        onResetDefaults={handleResetPreferencesDefaults}
+        onClose={() => setIsPreferencesOpen(false)}
       />
 
       {/* Export PDF Filename Prompt Modal */}
@@ -2834,6 +3166,8 @@ export default function App() {
         pageCount={activeProject.pageCount}
         isExporting={isExporting}
         previewProject={activeProject}
+        defaultPageSize={prefDefaults.defaultPdfPageSize}
+        defaultMarginWidth={prefDefaults.defaultPdfMarginWidth}
         onClose={() => setIsExportModalOpen(false)}
         onConfirm={handleConfirmExportPdf}
       />
