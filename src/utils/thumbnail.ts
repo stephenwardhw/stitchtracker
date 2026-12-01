@@ -22,11 +22,24 @@ async function decodeImageFromUrl(url: string, errorMessage: string): Promise<HT
   });
 }
 
+export function normalizeRotate90(deg?: number | null): 0 | 90 | 180 | 270 {
+  if (deg === 90 || deg === 180 || deg === 270) return deg;
+  const normalized = ((Math.round((deg ?? 0) / 90) * 90) % 360 + 360) % 360;
+  if (normalized === 90 || normalized === 180 || normalized === 270) return normalized;
+  return 0;
+}
+
 export function isCropActive(crop?: ImageCropRect | null): boolean {
   if (!crop) return false;
   const rot = crop.rotationDeg ?? 0;
+  const rot90 = normalizeRotate90(crop.rotate90);
+  const flipH = Boolean(crop.flipHorizontal);
+  const flipV = Boolean(crop.flipVertical);
   return !(
     Math.abs(rot) < 0.05 &&
+    rot90 === 0 &&
+    !flipH &&
+    !flipV &&
     !isDewarpActive(crop.dewarp) &&
     crop.xPercent <= 0.15 &&
     crop.yPercent <= 0.15 &&
@@ -48,38 +61,52 @@ function getSourceDimensions(source: HTMLImageElement | HTMLCanvasElement): { wi
   };
 }
 
-function renderRotatedSource(
+function renderTransformedSource(
   img: HTMLImageElement | HTMLCanvasElement,
-  rotationDeg: number,
+  crop?: Partial<ImageCropRect> | null,
   maxDim = 4096
 ): { source: HTMLImageElement | HTMLCanvasElement; width: number; height: number } {
   const { width: natW, height: natH } = getSourceDimensions(img);
-  const clampedRot = Math.max(-45, Math.min(45, Number.isFinite(rotationDeg) ? rotationDeg : 0));
-  if (Math.abs(clampedRot) < 0.05) {
+  const rot90 = normalizeRotate90(crop?.rotate90);
+  const flipH = Boolean(crop?.flipHorizontal);
+  const flipV = Boolean(crop?.flipVertical);
+  const rawRot = crop?.rotationDeg ?? 0;
+  const clampedFineRot = Math.max(-45, Math.min(45, Number.isFinite(rawRot) ? rawRot : 0));
+  const hasFineRot = Math.abs(clampedFineRot) >= 0.05;
+
+  if (rot90 === 0 && !flipH && !flipV && !hasFineRot) {
     return { source: img, width: natW, height: natH };
   }
 
-  const rad = (clampedRot * Math.PI) / 180;
-  const cos = Math.abs(Math.cos(rad));
-  const sin = Math.abs(Math.sin(rad));
-  const rawRotW = natW * cos + natH * sin;
-  const rawRotH = natW * sin + natH * cos;
-  const limitScale = Math.min(1, maxDim / Math.max(rawRotW, rawRotH));
-  const rotW = Math.max(1, Math.round(rawRotW * limitScale));
-  const rotH = Math.max(1, Math.round(rawRotH * limitScale));
+  const baseW = rot90 === 90 || rot90 === 270 ? natH : natW;
+  const baseH = rot90 === 90 || rot90 === 270 ? natW : natH;
+  const fineRad = hasFineRot ? (clampedFineRot * Math.PI) / 180 : 0;
+  const cos = hasFineRot ? Math.abs(Math.cos(fineRad)) : 1;
+  const sin = hasFineRot ? Math.abs(Math.sin(fineRad)) : 0;
+  const rawOutW = baseW * cos + baseH * sin;
+  const rawOutH = baseW * sin + baseH * cos;
+  const limitScale = Math.min(1, maxDim / Math.max(rawOutW, rawOutH));
+  const outW = Math.max(1, Math.round(rawOutW * limitScale));
+  const outH = Math.max(1, Math.round(rawOutH * limitScale));
 
   const canvas = document.createElement('canvas');
-  canvas.width = rotW;
-  canvas.height = rotH;
+  canvas.width = outW;
+  canvas.height = outH;
   const ctx = canvas.getContext('2d');
   if (!ctx) {
     return { source: img, width: natW, height: natH };
   }
 
   ctx.fillStyle = '#FFFFFF';
-  ctx.fillRect(0, 0, rotW, rotH);
-  ctx.translate(rotW / 2, rotH / 2);
-  ctx.rotate(rad);
+  ctx.fillRect(0, 0, outW, outH);
+  ctx.translate(outW / 2, outH / 2);
+  if (flipH || flipV) {
+    ctx.scale(flipH ? -1 : 1, flipV ? -1 : 1);
+  }
+  const totalRad = ((rot90 + (hasFineRot ? clampedFineRot : 0)) * Math.PI) / 180;
+  if (totalRad !== 0) {
+    ctx.rotate(totalRad);
+  }
   ctx.drawImage(
     img,
     (-natW * limitScale) / 2,
@@ -88,7 +115,7 @@ function renderRotatedSource(
     natH * limitScale
   );
 
-  return { source: canvas, width: rotW, height: rotH };
+  return { source: canvas, width: outW, height: outH };
 }
 
 export function cropCanvasToCanvas(
@@ -97,11 +124,11 @@ export function cropCanvasToCanvas(
   targetCanvas: HTMLCanvasElement,
   maxDim = 4096
 ): { width: number; height: number } {
-  const rotated = renderRotatedSource(sourceCanvas, crop.rotationDeg ?? 0, maxDim);
+  const transformed = renderTransformedSource(sourceCanvas, crop, maxDim);
   const dewarped = dewarpSourceToCanvas(
-    rotated.source,
-    rotated.width,
-    rotated.height,
+    transformed.source,
+    transformed.width,
+    transformed.height,
     crop.dewarp,
     maxDim
   );
@@ -192,11 +219,11 @@ export async function cropImageBufferToThumbnailDataUrl(
   const objectUrl = URL.createObjectURL(blob);
   try {
     const img = await decodeImageFromUrl(objectUrl, 'Unable to decode pattern image.');
-    const rotated = renderRotatedSource(img, crop.rotationDeg ?? 0);
+    const transformed = renderTransformedSource(img, crop);
     const dewarped = dewarpSourceToCanvas(
-      rotated.source,
-      rotated.width,
-      rotated.height,
+      transformed.source,
+      transformed.width,
+      transformed.height,
       crop.dewarp,
       2048
     );
@@ -237,11 +264,11 @@ export async function cropImageBufferToCanvas(
   const objectUrl = URL.createObjectURL(blob);
   try {
     const img = await decodeImageFromUrl(objectUrl, 'Unable to decode pattern image.');
-    const rotated = renderRotatedSource(img, crop?.rotationDeg ?? 0, maxDim);
+    const transformed = renderTransformedSource(img, crop, maxDim);
     const dewarped = dewarpSourceToCanvas(
-      rotated.source,
-      rotated.width,
-      rotated.height,
+      transformed.source,
+      transformed.width,
+      transformed.height,
       crop?.dewarp,
       maxDim
     );

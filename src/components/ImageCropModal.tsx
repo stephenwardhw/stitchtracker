@@ -7,19 +7,28 @@ import {
   ChevronRight,
   ClipboardCopy,
   Crop,
+  FlipHorizontal2,
+  FlipVertical2,
   Globe,
   Image as ImageIcon,
   Lock,
   Maximize2,
   MoveHorizontal,
   RotateCcw,
+  RotateCw,
   Ruler,
   Scissors,
   Square,
   Undo2,
   X,
+  ZoomIn,
 } from 'lucide-react';
-import type { BookDewarpConfig, ImageCropRect, PatternSourceType } from '../types/pattern';
+import type {
+  BookDewarpConfig,
+  ImageCropRect,
+  PatternSourceType,
+  QuarterTurnRotation,
+} from '../types/pattern';
 import {
   cloneBookDewarp,
   evaluateDewarpGridPoint,
@@ -30,6 +39,7 @@ import {
   cropImageBufferToBlobUrl,
   cropImageBufferToPngBytes,
   cropImageBufferToThumbnailDataUrl,
+  normalizeRotate90,
 } from '../utils/thumbnail';
 
 export type ImageCropMode = 'display' | 'thumbnail' | 'capture';
@@ -140,6 +150,9 @@ const FULL_RECT: ImageCropRect = {
   widthPercent: 100,
   heightPercent: 100,
   rotationDeg: 0,
+  rotate90: 0,
+  flipHorizontal: false,
+  flipVertical: false,
 };
 
 function clamp(v: number, min: number, max: number): number {
@@ -153,12 +166,107 @@ function round2(v: number): number {
 function isEssentiallyFullRect(rect: ImageCropRect): boolean {
   return (
     Math.abs(rect.rotationDeg ?? 0) < 0.05 &&
+    normalizeRotate90(rect.rotate90) === 0 &&
+    !rect.flipHorizontal &&
+    !rect.flipVertical &&
     !isDewarpActive(rect.dewarp) &&
     rect.xPercent <= 0.15 &&
     rect.yPercent <= 0.15 &&
     rect.widthPercent >= 99.7 &&
     rect.heightPercent >= 99.7
   );
+}
+
+function cloneCropRect(rect: ImageCropRect): ImageCropRect {
+  return {
+    ...rect,
+    rotationDeg: rect.rotationDeg ?? 0,
+    rotate90: normalizeRotate90(rect.rotate90),
+    flipHorizontal: Boolean(rect.flipHorizontal),
+    flipVertical: Boolean(rect.flipVertical),
+    dewarp: rect.dewarp ? cloneBookDewarp(rect.dewarp) : null,
+  };
+}
+
+function applyOrientationTransformToRect(
+  rect: ImageCropRect,
+  action: 'flipH' | 'flipV' | 'rotate90'
+): ImageCropRect {
+  const next = cloneCropRect(rect);
+  const dewarp = next.dewarp && isDewarpActive(next.dewarp) ? cloneBookDewarp(next.dewarp) : null;
+
+  if (action === 'flipH') {
+    next.flipHorizontal = !next.flipHorizontal;
+    next.xPercent = round2(
+      clamp(100 - (next.xPercent + next.widthPercent), 0, 100 - next.widthPercent)
+    );
+    if (dewarp) {
+      next.dewarp = {
+        tl: { x: round2(100 - dewarp.tr.x), y: round2(dewarp.tr.y) },
+        tr: { x: round2(100 - dewarp.tl.x), y: round2(dewarp.tl.y) },
+        br: { x: round2(100 - dewarp.bl.x), y: round2(dewarp.bl.y) },
+        bl: { x: round2(100 - dewarp.br.x), y: round2(dewarp.br.y) },
+        topCurve: round2(dewarp.topCurve),
+        bottomCurve: round2(dewarp.bottomCurve),
+        leftCurve: round2(-dewarp.rightCurve),
+        rightCurve: round2(-dewarp.leftCurve),
+      };
+    }
+    return next;
+  }
+
+  if (action === 'flipV') {
+    next.flipVertical = !next.flipVertical;
+    next.yPercent = round2(
+      clamp(100 - (next.yPercent + next.heightPercent), 0, 100 - next.heightPercent)
+    );
+    if (dewarp) {
+      next.dewarp = {
+        tl: { x: round2(dewarp.bl.x), y: round2(100 - dewarp.bl.y) },
+        tr: { x: round2(dewarp.br.x), y: round2(100 - dewarp.br.y) },
+        br: { x: round2(dewarp.tr.x), y: round2(100 - dewarp.tr.y) },
+        bl: { x: round2(dewarp.tl.x), y: round2(100 - dewarp.tl.y) },
+        topCurve: round2(-dewarp.bottomCurve),
+        bottomCurve: round2(-dewarp.topCurve),
+        leftCurve: round2(dewarp.leftCurve),
+        rightCurve: round2(dewarp.rightCurve),
+      };
+    }
+    return next;
+  }
+
+  // Rotate 90 degrees clockwise in visual screen space
+  next.rotate90 = ((normalizeRotate90(next.rotate90) + 90) % 360) as QuarterTurnRotation;
+  if (Boolean(next.flipHorizontal) !== Boolean(next.flipVertical)) {
+    const prevFlipH = Boolean(next.flipHorizontal);
+    next.flipHorizontal = Boolean(next.flipVertical);
+    next.flipVertical = prevFlipH;
+  }
+  const nextX = clamp(100 - (next.yPercent + next.heightPercent), 0, 95);
+  const nextY = clamp(next.xPercent, 0, 95);
+  const nextW = clamp(next.heightPercent, 5, 100 - nextX);
+  const nextH = clamp(next.widthPercent, 5, 100 - nextY);
+  next.xPercent = round2(nextX);
+  next.yPercent = round2(nextY);
+  next.widthPercent = round2(nextW);
+  next.heightPercent = round2(nextH);
+  if (dewarp) {
+    const rotPt = (pt: { x: number; y: number }) => ({
+      x: round2(clamp(100 - pt.y, 0, 100)),
+      y: round2(clamp(pt.x, 0, 100)),
+    });
+    next.dewarp = {
+      tl: rotPt(dewarp.bl),
+      tr: rotPt(dewarp.tl),
+      br: rotPt(dewarp.tr),
+      bl: rotPt(dewarp.br),
+      topCurve: round2(-dewarp.leftCurve),
+      rightCurve: round2(dewarp.topCurve),
+      bottomCurve: round2(-dewarp.rightCurve),
+      leftCurve: round2(dewarp.bottomCurve),
+    };
+  }
+  return next;
 }
 
 function areDewarpsEqual(a?: BookDewarpConfig | null, b?: BookDewarpConfig | null): boolean {
@@ -251,6 +359,9 @@ const DEFAULT_CAPTURE_RECT: ImageCropRect = {
   widthPercent: 70,
   heightPercent: 70,
   rotationDeg: 0,
+  rotate90: 0,
+  flipHorizontal: false,
+  flipVertical: false,
 };
 
 function buildDefaultCaptureName(patternName: string, sourceType: PatternSourceType, page: number): string {
@@ -305,6 +416,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   const [pinPdfPageToBar, setPinPdfPageToBar] = useState(true);
   const [alsoSetPdfCoverThumb, setAlsoSetPdfCoverThumb] = useState(false);
   const [undoVersion, setUndoVersion] = useState(0);
+  const [isMagnifierEnabled, setIsMagnifierEnabled] = useState(true);
   const [loupeState, setLoupeState] = useState<LoupeState | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -330,6 +442,15 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   const supportsStraighten = mode === 'display' || mode === 'capture';
   const rotationDeg =
     mode === 'capture' ? captureRect.rotationDeg ?? 0 : displayRect.rotationDeg ?? 0;
+  const activeRotate90 = normalizeRotate90(
+    mode === 'capture' ? captureRect.rotate90 : displayRect.rotate90
+  );
+  const activeFlipHorizontal = Boolean(
+    mode === 'capture' ? captureRect.flipHorizontal : displayRect.flipHorizontal
+  );
+  const activeFlipVertical = Boolean(
+    mode === 'capture' ? captureRect.flipVertical : displayRect.flipVertical
+  );
   const activeDewarpRaw =
     mode === 'capture' ? captureRect.dewarp ?? null : displayRect.dewarp ?? null;
   const hasActiveDewarp = isDewarpActive(activeDewarpRaw);
@@ -346,15 +467,14 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
       Math.abs(last.widthPercent - rectSnapshot.widthPercent) < 0.05 &&
       Math.abs(last.heightPercent - rectSnapshot.heightPercent) < 0.05 &&
       Math.abs((last.rotationDeg ?? 0) - (rectSnapshot.rotationDeg ?? 0)) < 0.05 &&
+      normalizeRotate90(last.rotate90) === normalizeRotate90(rectSnapshot.rotate90) &&
+      Boolean(last.flipHorizontal) === Boolean(rectSnapshot.flipHorizontal) &&
+      Boolean(last.flipVertical) === Boolean(rectSnapshot.flipVertical) &&
       areDewarpsEqual(last.dewarp, rectSnapshot.dewarp)
     ) {
       return;
     }
-    stack.push({
-      ...rectSnapshot,
-      rotationDeg: rectSnapshot.rotationDeg ?? 0,
-      dewarp: rectSnapshot.dewarp ? cloneBookDewarp(rectSnapshot.dewarp) : null,
-    });
+    stack.push(cloneCropRect(rectSnapshot));
     if (stack.length > 40) {
       stack.shift();
     }
@@ -381,11 +501,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     if (sourceType === 'pdf' && initialPageCrops) {
       for (const [k, v] of Object.entries(initialPageCrops)) {
         if (v && !isEssentiallyFullRect(v)) {
-          initialMap[k] = {
-            ...v,
-            rotationDeg: v.rotationDeg ?? 0,
-            dewarp: v.dewarp ? cloneBookDewarp(v.dewarp) : null,
-          };
+          initialMap[k] = cloneCropRect(v);
         }
       }
     }
@@ -407,21 +523,11 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
       sourceType === 'pdf' ? initialMap[String(startPage)] : initialDisplayCrop;
 
     setDisplayRect(
-      activeExistingCrop
-        ? {
-            ...activeExistingCrop,
-            rotationDeg: activeExistingCrop.rotationDeg ?? 0,
-            dewarp: activeExistingCrop.dewarp ? cloneBookDewarp(activeExistingCrop.dewarp) : null,
-          }
-        : { ...FULL_RECT }
+      activeExistingCrop ? cloneCropRect(activeExistingCrop) : { ...FULL_RECT }
     );
     setCaptureRect(
       activeExistingCrop && !isEssentiallyFullRect(activeExistingCrop)
-        ? {
-            ...activeExistingCrop,
-            rotationDeg: activeExistingCrop.rotationDeg ?? 0,
-            dewarp: activeExistingCrop.dewarp ? cloneBookDewarp(activeExistingCrop.dewarp) : null,
-          }
+        ? cloneCropRect(activeExistingCrop)
         : { ...DEFAULT_CAPTURE_RECT }
     );
     setCaptureName(buildDefaultCaptureName(patternName, sourceType, startPage));
@@ -518,6 +624,9 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     }
 
     const activeRot = supportsStraighten ? rotationDeg : 0;
+    const previewRot90 = supportsStraighten ? activeRotate90 : 0;
+    const previewFlipH = supportsStraighten ? activeFlipHorizontal : false;
+    const previewFlipV = supportsStraighten ? activeFlipVertical : false;
     // While actively editing the Book Dewarp grid, display the un-dewarped source so handles align directly to the scan;
     // when back in Crop Box / Straighten / Thumbnail mode, show the flattened result if dewarp is active.
     const shouldPreviewDewarp =
@@ -527,7 +636,13 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     const activeDewarpForPreview = shouldPreviewDewarp ? activeDewarpRaw : null;
     let cancelled = false;
 
-    if (Math.abs(activeRot) < 0.05 && !activeDewarpForPreview) {
+    if (
+      Math.abs(activeRot) < 0.05 &&
+      previewRot90 === 0 &&
+      !previewFlipH &&
+      !previewFlipV &&
+      !activeDewarpForPreview
+    ) {
       const blob = new Blob([activeBuffer], { type: activeMime || 'image/png' });
       const currentUrl = URL.createObjectURL(blob);
       replaceSourceUrl(currentUrl);
@@ -542,6 +657,9 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
             widthPercent: 100,
             heightPercent: 100,
             rotationDeg: activeRot,
+            rotate90: previewRot90,
+            flipHorizontal: previewFlipH,
+            flipVertical: previewFlipV,
             dewarp: activeDewarpForPreview,
           },
           activeDewarpForPreview ? 1500 : 2000
@@ -573,6 +691,9 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     displayTool,
     mode,
     rotationDeg,
+    activeRotate90,
+    activeFlipHorizontal,
+    activeFlipVertical,
     activeDewarpRaw,
     replaceSourceUrl,
   ]);
@@ -626,11 +747,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     setUndoVersion((v) => v + 1);
     if (!previousRect) return;
 
-    const restored: ImageCropRect = {
-      ...previousRect,
-      rotationDeg: previousRect.rotationDeg ?? 0,
-      dewarp: previousRect.dewarp ? cloneBookDewarp(previousRect.dewarp) : null,
-    };
+    const restored = cloneCropRect(previousRect);
     if (mode === 'thumbnail') {
       setThumbRect(restored);
     } else if (mode === 'capture') {
@@ -684,10 +801,10 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
 
   useEffect(() => {
     setLoupeState(null);
-  }, [mode, displayTool, selectedPage, isOpen]);
+  }, [mode, displayTool, selectedPage, isOpen, isMagnifierEnabled]);
 
   useEffect(() => {
-    if (!isOpen || !loupeState) return;
+    if (!isOpen || !isMagnifierEnabled || !loupeState) return;
     const canvas = loupeCanvasRef.current;
     const img = imgRef.current;
     const wrap = stageWrapRef.current;
@@ -929,7 +1046,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     drawArm(midX, midY - arm, midX, midY - gap);
     drawArm(midX, midY + gap, midX, midY + arm);
     ctx.restore();
-  }, [isOpen, loupeState, sourceUrl, activeRect, horizonDraft, activeDewarpRaw, natSize]);
+  }, [isOpen, isMagnifierEnabled, loupeState, sourceUrl, activeRect, horizonDraft, activeDewarpRaw, natSize]);
 
   const pixelSummary = useMemo(() => {
     if (!natSize) return null;
@@ -1258,20 +1375,21 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
       handle,
       startPct,
       startDewarp: currentDewarp,
-      startRect: {
-        ...activeRect,
-        dewarp: activeDewarpRaw ? cloneBookDewarp(activeDewarpRaw) : null,
-      },
+      startRect: cloneCropRect(activeRect),
     };
-    setLoupeState({
-      pctX: clamp(pt.x, 0, 100),
-      pctY: clamp(pt.y, 0, 100),
-      clientX: e.clientX,
-      clientY: e.clientY,
-      pointerType: e.pointerType,
-      tool: 'dewarp',
-      label: pt.label,
-    });
+    if (isMagnifierEnabled) {
+      setLoupeState({
+        pctX: clamp(pt.x, 0, 100),
+        pctY: clamp(pt.y, 0, 100),
+        clientX: e.clientX,
+        clientY: e.clientY,
+        pointerType: e.pointerType,
+        tool: 'dewarp',
+        label: pt.label,
+      });
+    } else {
+      setLoupeState(null);
+    }
   };
 
   const applyDewarpUpdate = (nextDewarp: BookDewarpConfig | null) => {
@@ -1307,15 +1425,19 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
         angleDeg: 0,
         lengthPx: 0,
       });
-      setLoupeState({
-        pctX: originPct.x,
-        pctY: originPct.y,
-        clientX: e.clientX,
-        clientY: e.clientY,
-        pointerType: e.pointerType,
-        tool: 'straighten',
-        label: '0.0°',
-      });
+      if (isMagnifierEnabled) {
+        setLoupeState({
+          pctX: originPct.x,
+          pctY: originPct.y,
+          clientX: e.clientX,
+          clientY: e.clientY,
+          pointerType: e.pointerType,
+          tool: 'straighten',
+          label: '0.0°',
+        });
+      } else {
+        setLoupeState(null);
+      }
       return;
     }
 
@@ -1327,7 +1449,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
       drawOriginPct: originPct,
     };
 
-    if (handle === 'move') {
+    if (handle === 'move' || !isMagnifierEnabled) {
       setLoupeState(null);
     } else {
       const pt = getCropHandlePoint(handle, activeRect, originPct);
@@ -1374,16 +1496,18 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
       const cleanedNext = isDewarpActive(next) ? next : null;
       drag.latestDewarp = cleanedNext;
       applyDewarpUpdate(cleanedNext);
-      const pt = getDewarpHandlePoint(drag.handle, next);
-      setLoupeState({
-        pctX: clamp(pt.x, 0, 100),
-        pctY: clamp(pt.y, 0, 100),
-        clientX: e.clientX,
-        clientY: e.clientY,
-        pointerType: e.pointerType,
-        tool: 'dewarp',
-        label: pt.label,
-      });
+      if (isMagnifierEnabled) {
+        const pt = getDewarpHandlePoint(drag.handle, next);
+        setLoupeState({
+          pctX: clamp(pt.x, 0, 100),
+          pctY: clamp(pt.y, 0, 100),
+          clientX: e.clientX,
+          clientY: e.clientY,
+          pointerType: e.pointerType,
+          tool: 'dewarp',
+          label: pt.label,
+        });
+      }
       return;
     }
 
@@ -1396,15 +1520,17 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
         angleDeg,
         lengthPx,
       });
-      setLoupeState({
-        pctX: curPct.x,
-        pctY: curPct.y,
-        clientX: e.clientX,
-        clientY: e.clientY,
-        pointerType: e.pointerType,
-        tool: 'straighten',
-        label: `${angleDeg > 0 ? '+' : ''}${angleDeg.toFixed(1)}°`,
-      });
+      if (isMagnifierEnabled) {
+        setLoupeState({
+          pctX: curPct.x,
+          pctY: curPct.y,
+          clientX: e.clientX,
+          clientY: e.clientY,
+          pointerType: e.pointerType,
+          tool: 'straighten',
+          label: `${angleDeg > 0 ? '+' : ''}${angleDeg.toFixed(1)}°`,
+        });
+      }
       return;
     }
 
@@ -1437,13 +1563,16 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                 curPct
               ),
               rotationDeg: rotationDeg,
+              rotate90: activeRotate90,
+              flipHorizontal: activeFlipHorizontal,
+              flipVertical: activeFlipVertical,
               dewarp: activeDewarpRaw,
             };
 
       session.latestRect = nextRect;
       setActiveRect(nextRect);
 
-      if (session.handle === 'move') {
+      if (session.handle === 'move' || !isMagnifierEnabled) {
         setLoupeState(null);
       } else {
         const pt = getCropHandlePoint(session.handle, nextRect, curPct);
@@ -1461,7 +1590,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     }
 
     // Hover precision loupe for mouse/pen before pressing down
-    if (e.pointerType === 'touch') {
+    if (e.pointerType === 'touch' || !isMagnifierEnabled) {
       return;
     }
 
@@ -1618,10 +1747,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     if (isEssentiallyFullRect(displayRect)) {
       delete merged[String(selectedPage)];
     } else {
-      merged[String(selectedPage)] = {
-        ...displayRect,
-        dewarp: displayRect.dewarp ? cloneBookDewarp(displayRect.dewarp) : null,
-      };
+      merged[String(selectedPage)] = cloneCropRect(displayRect);
     }
     return merged;
   };
@@ -1634,15 +1760,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     const merged = buildMergedPageCrops();
     setDraftPageCrops(merged);
     const nextRect = merged[String(clamped)];
-    setDisplayRect(
-      nextRect
-        ? {
-            ...nextRect,
-            rotationDeg: nextRect.rotationDeg ?? 0,
-            dewarp: nextRect.dewarp ? cloneBookDewarp(nextRect.dewarp) : null,
-          }
-        : { ...FULL_RECT }
-    );
+    setDisplayRect(nextRect ? cloneCropRect(nextRect) : { ...FULL_RECT });
     if (!captureNameEditedRef.current) {
       setCaptureName(buildDefaultCaptureName(patternName, sourceType, clamped));
     }
@@ -1782,6 +1900,18 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     }
     setDraftPageCrops({});
     setDisplayRect({ ...FULL_RECT });
+  };
+
+  const handleOrientationAction = (action: 'flipH' | 'flipV' | 'rotate90') => {
+    if (!supportsStraighten || isSaving || isRenderingPage || !activeBuffer) return;
+    pushUndoSnapshot(undoKey, activeRect);
+    setHorizonDraft(null);
+    setLoupeState(null);
+    if (mode === 'capture') {
+      setCaptureRect((prev) => applyOrientationTransformToRect(prev, action));
+    } else {
+      setDisplayRect((prev) => applyOrientationTransformToRect(prev, action));
+    }
   };
 
   const handleSwitchMode = (nextMode: ImageCropMode) => {
@@ -1980,9 +2110,78 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                 </button>
               </div>
             )}
+
+            {supportsStraighten && (
+              <div className="inline-flex flex-wrap rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 p-0.5 text-xs gap-0.5">
+                <button
+                  type="button"
+                  disabled={isSaving || isRenderingPage || !activeBuffer}
+                  onClick={() => handleOrientationAction('flipH')}
+                  aria-pressed={activeFlipHorizontal}
+                  title="Flip page horizontally before cropping"
+                  className={`px-2 py-1 rounded-md font-medium inline-flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                    activeFlipHorizontal
+                      ? 'bg-[#0F5C6E]/12 text-[#0F5C6E] dark:bg-sky-500/20 dark:text-sky-300'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <FlipHorizontal2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Flip Horizontal</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isSaving || isRenderingPage || !activeBuffer}
+                  onClick={() => handleOrientationAction('flipV')}
+                  aria-pressed={activeFlipVertical}
+                  title="Flip page vertically before cropping"
+                  className={`px-2 py-1 rounded-md font-medium inline-flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                    activeFlipVertical
+                      ? 'bg-[#0F5C6E]/12 text-[#0F5C6E] dark:bg-sky-500/20 dark:text-sky-300'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <FlipVertical2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Flip Vertical</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isSaving || isRenderingPage || !activeBuffer}
+                  onClick={() => handleOrientationAction('rotate90')}
+                  title="Rotate page 90 degrees clockwise before cropping"
+                  className={`px-2 py-1 rounded-md font-medium inline-flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-40 disabled:cursor-not-allowed ${
+                    activeRotate90 !== 0
+                      ? 'bg-[#0F5C6E]/12 text-[#0F5C6E] dark:bg-sky-500/20 dark:text-sky-300'
+                      : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{activeRotate90 !== 0 ? `Rotate 90° (${activeRotate90}°)` : 'Rotate 90°'}</span>
+                </button>
+              </div>
+            )}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <label
+              title="Show a 3x magnified precision view around your cursor while picking crop, straighten, or dewarp points"
+              className="inline-flex items-center gap-1.5 min-h-[32px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 cursor-pointer select-none"
+            >
+              <input
+                type="checkbox"
+                checked={isMagnifierEnabled}
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  setIsMagnifierEnabled(next);
+                  if (!next) {
+                    setLoupeState(null);
+                  }
+                }}
+                className="w-3.5 h-3.5 accent-[#0F5C6E] cursor-pointer"
+              />
+              <ZoomIn className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" aria-hidden="true" />
+              <span>3× Magnifier</span>
+            </label>
+
             <button
               type="button"
               disabled={!canUndo || isSaving}
@@ -2851,7 +3050,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
       </div>
 
       {/* 3x Precision Zoom Loupe around cursor during straighten, crop, or dewarp point picking */}
-      {loupeState && sourceUrl && !isRenderingPage && natSize && (() => {
+      {isMagnifierEnabled && loupeState && sourceUrl && !isRenderingPage && natSize && (() => {
         const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
         const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
         const half = LOUPE_SIZE / 2;

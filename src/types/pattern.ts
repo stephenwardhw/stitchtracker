@@ -22,12 +22,17 @@ export interface BookDewarpConfig {
   rightCurve: number;
 }
 
+export type QuarterTurnRotation = 0 | 90 | 180 | 270;
+
 export interface ImageCropRect {
   xPercent: number;
   yPercent: number;
   widthPercent: number;
   heightPercent: number;
   rotationDeg?: number;
+  rotate90?: QuarterTurnRotation;
+  flipHorizontal?: boolean;
+  flipVertical?: boolean;
   dewarp?: BookDewarpConfig | null;
 }
 

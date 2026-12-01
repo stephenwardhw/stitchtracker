@@ -501,6 +501,9 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
   const cropW = activeDisplayCrop?.widthPercent ?? 100;
   const cropH = activeDisplayCrop?.heightPercent ?? 100;
   const cropRotDeg = activeDisplayCrop?.rotationDeg ?? 0;
+  const cropRotate90 = activeDisplayCrop?.rotate90 ?? 0;
+  const cropFlipH = Boolean(activeDisplayCrop?.flipHorizontal);
+  const cropFlipV = Boolean(activeDisplayCrop?.flipVertical);
   const cropDewarp = activeDisplayCrop?.dewarp ?? null;
   const cropDewarpKey = cropDewarp ? JSON.stringify(cropDewarp) : '';
   const hasActiveCrop = isCropActive(activeDisplayCrop);
@@ -521,6 +524,9 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
         widthPercent: cropW,
         heightPercent: cropH,
         rotationDeg: cropRotDeg,
+        rotate90: cropRotate90,
+        flipHorizontal: cropFlipH,
+        flipVertical: cropFlipV,
         dewarp: cropDewarp,
       })
         .then(({ url }) => {
@@ -560,6 +566,9 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
     cropW,
     cropH,
     cropRotDeg,
+    cropRotate90,
+    cropFlipH,
+    cropFlipV,
     cropDewarpKey,
   ]);
 

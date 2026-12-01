@@ -334,6 +334,15 @@ function sanitizeBookDewarp(raw: unknown): BookDewarpConfig | null {
   return { tl, tr, br, bl, topCurve, bottomCurve, leftCurve, rightCurve };
 }
 
+function normalizeQuarterTurnRotation(raw: unknown): 0 | 90 | 180 | 270 {
+  if (raw === 90 || raw === 180 || raw === 270) return raw;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const normalized = ((Math.round(raw / 90) * 90) % 360 + 360) % 360;
+    if (normalized === 90 || normalized === 180 || normalized === 270) return normalized;
+  }
+  return 0;
+}
+
 function sanitizeImageCrop(
   raw: unknown,
   fallback: ImageCropRect | null | undefined
@@ -347,10 +356,16 @@ function sanitizeImageCrop(
   const widthPercent = Number(clampNum(obj.widthPercent, 5, 100 - xPercent, 100 - xPercent).toFixed(2));
   const heightPercent = Number(clampNum(obj.heightPercent, 5, 100 - yPercent, 100 - yPercent).toFixed(2));
   const rotationDeg = Number(clampNum(obj.rotationDeg, -45, 45, 0).toFixed(2));
+  const rotate90 = normalizeQuarterTurnRotation(obj.rotate90);
+  const flipHorizontal = obj.flipHorizontal === true;
+  const flipVertical = obj.flipVertical === true;
   const dewarp = sanitizeBookDewarp(obj.dewarp);
   const hasRotation = Math.abs(rotationDeg) >= 0.05;
   if (
     !hasRotation &&
+    rotate90 === 0 &&
+    !flipHorizontal &&
+    !flipVertical &&
     !dewarp &&
     xPercent <= 0.1 &&
     yPercent <= 0.1 &&
@@ -361,6 +376,9 @@ function sanitizeImageCrop(
   }
   const out: ImageCropRect = { xPercent, yPercent, widthPercent, heightPercent };
   if (hasRotation) out.rotationDeg = rotationDeg;
+  if (rotate90 !== 0) out.rotate90 = rotate90;
+  if (flipHorizontal) out.flipHorizontal = true;
+  if (flipVertical) out.flipVertical = true;
   if (dewarp) out.dewarp = dewarp;
   return out;
 }
