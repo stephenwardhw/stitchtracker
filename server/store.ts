@@ -56,6 +56,7 @@ export interface UserPatternStateRecord {
   counters: CounterState;
   notes: PatternNote[];
   updatedAt: number;
+  lastAccessedAt?: number | null;
 }
 
 export interface AccessiblePatternRow {
@@ -269,6 +270,7 @@ async function createSchemaTables(dbPool: Pool): Promise<void> {
       counters_json JSON NOT NULL,
       notes_json JSON NOT NULL,
       updated_at BIGINT NOT NULL,
+      last_accessed_at BIGINT NULL,
       PRIMARY KEY (user_id, pattern_id),
       CONSTRAINT fk_ups_user
         FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE,
@@ -333,11 +335,12 @@ async function createSchemaTables(dbPool: Pool): Promise<void> {
   await ensureColumnExists(dbPool, 'patterns', 'thumbnail_data_url', 'MEDIUMTEXT NULL');
   await ensureColumnExists(dbPool, 'patterns', 'grid_data_json', 'LONGTEXT NULL');
   await ensureColumnExists(dbPool, 'patterns', 'is_public', 'TINYINT(1) NOT NULL DEFAULT 0');
+  await ensureColumnExists(dbPool, 'user_pattern_states', 'last_accessed_at', 'BIGINT NULL');
 }
 
 async function ensureColumnExists(
   dbPool: Pool,
-  tableName: 'users' | 'patterns',
+  tableName: 'users' | 'patterns' | 'user_pattern_states',
   columnName: string,
   columnDefinitionSql: string
 ): Promise<void> {
@@ -1045,7 +1048,8 @@ export async function listAccessiblePatternsForUser(userId: string): Promise<Acc
         ups.cursor_json,
         ups.counters_json,
         ups.notes_json,
-        ups.updated_at AS state_updated_at
+        ups.updated_at AS state_updated_at,
+        ups.last_accessed_at AS state_last_accessed_at
        FROM patterns p
        INNER JOIN users owner_u ON owner_u.id = p.owner_id
        LEFT JOIN pattern_shares ps_self
@@ -1096,6 +1100,10 @@ export async function listAccessiblePatternsForUser(userId: string): Promise<Acc
             counters: parseJsonCol<CounterState>(row.counters_json, {} as CounterState),
             notes: parseJsonCol<PatternNote[]>(row.notes_json, []),
             updatedAt: Number(row.state_updated_at),
+            lastAccessedAt:
+              row.state_last_accessed_at !== null && row.state_last_accessed_at !== undefined
+                ? Number(row.state_last_accessed_at)
+                : null,
           }
         : null;
 
@@ -1157,7 +1165,8 @@ export async function getAccessiblePatternForUser(
         ups.cursor_json,
         ups.counters_json,
         ups.notes_json,
-        ups.updated_at AS state_updated_at
+        ups.updated_at AS state_updated_at,
+        ups.last_accessed_at AS state_last_accessed_at
        FROM patterns p
        LEFT JOIN pattern_shares ps
          ON ps.pattern_id = p.id AND ps.user_id = ?
@@ -1205,6 +1214,10 @@ export async function getAccessiblePatternForUser(
             counters: parseJsonCol<CounterState>(row.counters_json, {} as CounterState),
             notes: parseJsonCol<PatternNote[]>(row.notes_json, []),
             updatedAt: Number(row.state_updated_at),
+            lastAccessedAt:
+              row.state_last_accessed_at !== null && row.state_last_accessed_at !== undefined
+                ? Number(row.state_last_accessed_at)
+                : null,
           }
         : null,
     };
@@ -1305,8 +1318,8 @@ export async function createPatternWithState(
       }
       await conn.execute(
         `INSERT INTO user_pattern_states (
-          user_id, pattern_id, current_page, cursor_json, counters_json, notes_json, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          user_id, pattern_id, current_page, cursor_json, counters_json, notes_json, updated_at, last_accessed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           initialState.userId,
           initialState.patternId,
@@ -1315,6 +1328,7 @@ export async function createPatternWithState(
           JSON.stringify(initialState.counters),
           JSON.stringify(initialState.notes),
           initialState.updatedAt,
+          initialState.lastAccessedAt ?? initialState.updatedAt,
         ]
       );
       await conn.execute(
@@ -1348,6 +1362,36 @@ export async function readPatternBinary(patternId: string): Promise<Buffer | nul
   }
 }
 
+export async function touchUserPatternAccess(
+  userId: string,
+  patternId: string,
+  accessedAt: number,
+  fallbackState: UserPatternStateRecord
+): Promise<void> {
+  try {
+    const db = await getPool();
+    await db.execute(
+      `INSERT INTO user_pattern_states (
+        user_id, pattern_id, current_page, cursor_json, counters_json, notes_json, updated_at, last_accessed_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON DUPLICATE KEY UPDATE
+        last_accessed_at = GREATEST(COALESCE(last_accessed_at, 0), VALUES(last_accessed_at))`,
+      [
+        userId,
+        patternId,
+        fallbackState.currentPage,
+        JSON.stringify(fallbackState.cursor),
+        JSON.stringify(fallbackState.counters),
+        JSON.stringify(fallbackState.notes),
+        fallbackState.updatedAt,
+        accessedAt,
+      ]
+    );
+  } catch (err) {
+    wrapDbError(err, 'touchUserPatternAccess');
+  }
+}
+
 export async function saveUserPatternState(
   userId: string,
   patternId: string,
@@ -1359,16 +1403,18 @@ export async function saveUserPatternState(
     const conn = await db.getConnection();
     try {
       await conn.beginTransaction();
+      const accessedAt = state.lastAccessedAt ?? state.updatedAt;
       await conn.execute(
         `INSERT INTO user_pattern_states (
-          user_id, pattern_id, current_page, cursor_json, counters_json, notes_json, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+          user_id, pattern_id, current_page, cursor_json, counters_json, notes_json, updated_at, last_accessed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON DUPLICATE KEY UPDATE
           current_page = VALUES(current_page),
           cursor_json = VALUES(cursor_json),
           counters_json = VALUES(counters_json),
           notes_json = VALUES(notes_json),
-          updated_at = VALUES(updated_at)`,
+          updated_at = VALUES(updated_at),
+          last_accessed_at = GREATEST(COALESCE(last_accessed_at, 0), VALUES(last_accessed_at))`,
         [
           userId,
           patternId,
@@ -1377,6 +1423,7 @@ export async function saveUserPatternState(
           JSON.stringify(state.counters),
           JSON.stringify(state.notes),
           state.updatedAt,
+          accessedAt,
         ]
       );
       if (typeof ownerPageCount === 'number') {

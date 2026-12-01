@@ -166,7 +166,12 @@ function mergeSummaryWithCache(
         ? summary.thumbnailDataUrl
         : cached?.thumbnailDataUrl ?? null,
     folderId: summary.folderId !== undefined ? summary.folderId : cached?.folderId ?? null,
+    createdAt: summary.createdAt ?? cached?.createdAt ?? summary.updatedAt,
     updatedAt: useCachedState ? cached.updatedAt : summary.updatedAt,
+    lastAccessedAt:
+      summary.lastAccessedAt !== undefined
+        ? Math.max(summary.lastAccessedAt, cached?.lastAccessedAt ?? 0)
+        : cached?.lastAccessedAt ?? summary.updatedAt,
     isSample: summary.isSample,
     isPublic: Boolean(summary.isPublic),
     hasGridData: Boolean(summary.hasGridData ?? cached?.hasGridData),
@@ -710,6 +715,11 @@ export default function App() {
                     ownerDisplayName: summary.ownerDisplayName || existing.ownerDisplayName,
                     thumbnailDataUrl: summary.thumbnailDataUrl ?? null,
                     sharedWithUsernames: summary.sharedWithUsernames,
+                    createdAt: summary.createdAt ?? existing.createdAt,
+                    lastAccessedAt: Math.max(
+                      summary.lastAccessedAt ?? 0,
+                      existing.lastAccessedAt ?? 0
+                    ),
                   };
                 }
                 return mergeSummaryWithCache(summary, existing);
@@ -747,7 +757,8 @@ export default function App() {
       setProjects((prev) => {
         const current = prev.find((p) => p.id === targetId) || prev[0];
         if (!current) return prev;
-        const next = { ...updater(current), updatedAt: Date.now() };
+        const now = Date.now();
+        const next = { ...updater(current), updatedAt: now, lastAccessedAt: now };
         const snap = toPatternSnapshot(next);
         if (!kpId) {
           personalStatesRef.current[next.id] = snap;
@@ -780,10 +791,21 @@ export default function App() {
   const handleSelectProject = async (id: string) => {
     const user = currentUserRef.current;
     if (!user) return;
+    const accessedAt = Date.now();
     setActiveProjectId(id);
     setStoredActiveProjectId(user.id, id);
     setActiveNoteId(null);
     setIsCalibratingBox(false);
+    setProjects((prev) =>
+      prev.map((p) => {
+        if (p.id !== id) return p;
+        const touched = { ...p, lastAccessedAt: accessedAt };
+        if (touched.fileData.byteLength > 0) {
+          cacheProjectForUser(user.id, touched).catch(() => {});
+        }
+        return touched;
+      })
+    );
 
     const kpId = activeKnittingProjectIdRef.current;
     if (kpId) {

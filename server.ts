@@ -67,6 +67,7 @@ import {
   setUserPatternFolder,
   setUserPinnedPatterns,
   setUserPreferences,
+  touchUserPatternAccess,
   touchUserSession,
   updateKnittingProjectMeta,
   updateLibraryFolder,
@@ -1419,8 +1420,15 @@ async function createApp() {
         return;
       }
 
+      const now = Date.now();
       await setUserLastActivePattern(currentUser.id, patternId);
-      res.json({ ok: true });
+      const baseState = accessible.state || defaultStateForUser(currentUser.id, accessible.pattern);
+      await touchUserPatternAccess(currentUser.id, patternId, now, {
+        ...baseState,
+        updatedAt: accessible.state?.updatedAt ?? now,
+        lastAccessedAt: now,
+      });
+      res.json({ ok: true, lastAccessedAt: now });
     })
   );
 
@@ -1505,11 +1513,17 @@ async function createApp() {
               cursor: state.cursor,
               counters: state.counters,
               notes: state.notes,
+              createdAt: p.createdAt,
               updatedAt: Math.max(p.updatedAt, state.updatedAt),
+              lastAccessedAt: savedState
+                ? Math.max(savedState.lastAccessedAt ?? 0, savedState.updatedAt)
+                : p.ownerId === currentUser.id
+                ? p.updatedAt
+                : 0,
             };
           }
         )
-        .sort((a, b) => b.updatedAt - a.updatedAt);
+        .sort((a, b) => (b.lastAccessedAt || b.updatedAt) - (a.lastAccessedAt || a.updatedAt));
 
       const accessibleSet = new Set(patterns.map((p) => p.id));
       const pinnedPatternIds = (currentUser.pinnedPatternIds ?? []).filter((entry) => {
@@ -1665,7 +1679,9 @@ async function createApp() {
           cursor: initialState.cursor,
           counters: initialState.counters,
           notes: initialState.notes,
+          createdAt: meta.createdAt,
           updatedAt: now,
+          lastAccessedAt: now,
         },
       });
     })
@@ -2362,6 +2378,7 @@ async function createApp() {
         }
       }
 
+      const now = Date.now();
       const updated = await updateKnittingProjectMeta(
         projectId,
         currentUser.id,
@@ -2372,8 +2389,20 @@ async function createApp() {
           pinnedPatternIds: nextPinnedPatternIds,
           patternStates: nextPatternStates,
         },
-        Date.now()
+        now
       );
+      if (nextActivePatternId && nextActivePatternId !== existing.activePatternId) {
+        const matchedRow = accessible.find((r) => r.pattern.id === nextActivePatternId);
+        if (matchedRow) {
+          const baseState =
+            matchedRow.state || defaultStateForUser(currentUser.id, matchedRow.pattern);
+          await touchUserPatternAccess(currentUser.id, nextActivePatternId, now, {
+            ...baseState,
+            updatedAt: matchedRow.state?.updatedAt ?? now,
+            lastAccessedAt: now,
+          });
+        }
+      }
       res.json({ ok: true, project: updated });
     })
   );

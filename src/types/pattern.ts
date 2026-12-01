@@ -269,7 +269,9 @@ export interface PatternProject {
   notes: PatternNote[];
   thumbnailDataUrl?: string | null;
   folderId?: string | null;
+  createdAt?: number;
   updatedAt: number;
+  lastAccessedAt?: number;
   isSample?: boolean;
   isPublic?: boolean;
   isOwner?: boolean;

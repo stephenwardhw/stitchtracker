@@ -32,7 +32,9 @@ export interface ServerPatternSummary {
   cursor: CursorState;
   counters: CounterState;
   notes: PatternNote[];
+  createdAt?: number;
   updatedAt: number;
+  lastAccessedAt?: number;
 }
 
 export interface DirectoryUser {
@@ -241,11 +243,14 @@ export async function deleteAdminUser(userId: string): Promise<void> {
   });
 }
 
-export async function setActivePatternOnServer(patternId: string): Promise<void> {
-  await apiFetch<{ ok: boolean }>('/api/auth/active-pattern', {
+export async function setActivePatternOnServer(
+  patternId: string
+): Promise<{ lastAccessedAt?: number }> {
+  const data = await apiFetch<{ ok: boolean; lastAccessedAt?: number }>('/api/auth/active-pattern', {
     method: 'PUT',
     body: JSON.stringify({ patternId }),
   });
+  return { lastAccessedAt: data.lastAccessedAt };
 }
 
 export async function setPinnedPatternsOnServer(patternIds: string[]): Promise<string[]> {

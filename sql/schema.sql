@@ -77,6 +77,7 @@ CREATE TABLE IF NOT EXISTS `user_pattern_states` (
   `counters_json` JSON NOT NULL,
   `notes_json` JSON NOT NULL,
   `updated_at` BIGINT NOT NULL,
+  `last_accessed_at` BIGINT NULL,
   PRIMARY KEY (`user_id`, `pattern_id`),
   CONSTRAINT `fk_ups_user`
     FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,

@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowUpDown,
   Briefcase,
   Check,
   ChevronRight,
@@ -37,6 +38,52 @@ import { PatternThumbnail } from './PatternThumbnail';
 
 type LibraryScope = 'all' | 'mine' | 'community';
 type FolderFilter = 'all' | 'unfiled' | string;
+type PatternSortOption =
+  | 'lastAccessedDesc'
+  | 'lastAccessedAsc'
+  | 'createdDesc'
+  | 'createdAsc'
+  | 'nameAsc'
+  | 'nameDesc';
+
+const LIBRARY_SORT_STORAGE_KEY = 'rowline_library_sort';
+
+function readStoredLibrarySort(): PatternSortOption {
+  try {
+    const raw = window.localStorage.getItem(LIBRARY_SORT_STORAGE_KEY);
+    if (
+      raw === 'lastAccessedDesc' ||
+      raw === 'lastAccessedAsc' ||
+      raw === 'createdDesc' ||
+      raw === 'createdAsc' ||
+      raw === 'nameAsc' ||
+      raw === 'nameDesc'
+    ) {
+      return raw;
+    }
+  } catch {
+    // ignore storage access issues
+  }
+  return 'lastAccessedDesc';
+}
+
+function formatShortLibraryDate(ts: number): string {
+  if (!Number.isFinite(ts) || ts <= 0) return '';
+  const date = new Date(ts);
+  const now = new Date();
+  if (
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate()
+  ) {
+    return 'Today';
+  }
+  return date.toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: date.getFullYear() === now.getFullYear() ? undefined : 'numeric',
+  });
+}
 
 interface ProjectLibraryModalProps {
   isOpen: boolean;
@@ -103,6 +150,7 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const thumbInputRef = useRef<HTMLInputElement>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [sortBy, setSortBy] = useState<PatternSortOption>(() => readStoredLibrarySort());
   const [libraryScope, setLibraryScope] = useState<LibraryScope>('all');
   const [folderFilter, setFolderFilter] = useState<FolderFilter>('all');
   const [isCreatingFolder, setIsCreatingFolder] = useState(false);
@@ -146,6 +194,14 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
       .then((users) => setDirectoryUsers(users))
       .catch(() => {});
   }, [isOpen]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(LIBRARY_SORT_STORAGE_KEY, sortBy);
+    } catch {
+      // ignore storage access issues
+    }
+  }, [sortBy]);
 
   useEffect(() => {
     if (folderFilter !== 'all' && folderFilter !== 'unfiled') {
@@ -229,8 +285,11 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
   }, [projects]);
 
   const filteredProjects = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase().replace(/^@+/, '');
-    return projects.filter((p) => {
+    const rawQ = searchQuery.trim().toLowerCase();
+    const isUserSearch = rawQ.startsWith('@');
+    const q = isUserSearch ? rawQ.slice(1).trim() : rawQ;
+
+    const matched = projects.filter((p) => {
       const isOwner = p.isOwner !== false;
       if (libraryScope === 'mine' && !isOwner) return false;
       if (libraryScope === 'community' && isOwner) return false;
@@ -244,17 +303,51 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
         return true;
       }
 
-      const nameMatch = p.name.toLowerCase().includes(q);
-      const ownerUname = (p.ownerUsername || currentUser.username).toLowerCase();
-      const ownerDname = (p.ownerDisplayName || currentUser.displayName || '').toLowerCase();
-      const userMatch = ownerUname.includes(q) || ownerDname.includes(q);
-      const folderNameMatch =
-        p.folderId && folderMap.get(p.folderId)?.name.toLowerCase().includes(q);
-      return nameMatch || userMatch || Boolean(folderNameMatch);
+      if (isUserSearch) {
+        const ownerUname = (p.ownerUsername || currentUser.username).toLowerCase();
+        const ownerDname = (p.ownerDisplayName || currentUser.displayName || '').toLowerCase();
+        return ownerUname.includes(q) || ownerDname.includes(q);
+      }
+
+      return p.name.toLowerCase().includes(q);
     });
+
+    const sorted = [...matched];
+    sorted.sort((a, b) => {
+      const cmpName = () =>
+        a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true });
+      if (sortBy === 'nameAsc') {
+        return cmpName();
+      }
+      if (sortBy === 'nameDesc') {
+        return -cmpName();
+      }
+      if (sortBy === 'createdDesc' || sortBy === 'createdAsc') {
+        const ta = a.createdAt ?? a.updatedAt ?? 0;
+        const tb = b.createdAt ?? b.updatedAt ?? 0;
+        if (ta !== tb) {
+          return sortBy === 'createdDesc' ? tb - ta : ta - tb;
+        }
+        return cmpName();
+      }
+      const la = a.lastAccessedAt ?? a.updatedAt ?? 0;
+      const lb = b.lastAccessedAt ?? b.updatedAt ?? 0;
+      if (la !== lb) {
+        return sortBy === 'lastAccessedDesc' ? lb - la : la - lb;
+      }
+      if (a.updatedAt !== b.updatedAt) {
+        return sortBy === 'lastAccessedDesc'
+          ? b.updatedAt - a.updatedAt
+          : a.updatedAt - b.updatedAt;
+      }
+      return cmpName();
+    });
+
+    return sorted;
   }, [
     projects,
     searchQuery,
+    sortBy,
     libraryScope,
     folderFilter,
     folderMap,
@@ -431,31 +524,57 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
             </button>
           </div>
 
-          {/* Search & Scope Filter */}
+          {/* Search, Sort & Scope Filter */}
           <div className="space-y-2">
-            <div className="relative">
-              <Search
-                className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                aria-hidden="true"
-              />
-              <input
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Search by pattern name or user (@username or name)..."
-                aria-label="Search patterns by name or user"
-                className="w-full h-10 pl-9 pr-8 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[#0F5C6E]"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery('')}
-                  aria-label="Clear pattern search"
-                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+              <div className="relative flex-1 min-w-0">
+                <Search
+                  className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search patterns by name..."
+                  aria-label="Search patterns by name"
+                  className="w-full h-10 pl-9 pr-8 text-sm rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-[#0F5C6E]"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Clear pattern search"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+
+              <div className="inline-flex items-center gap-1.5 h-10 px-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 shrink-0">
+                <ArrowUpDown className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
+                <label
+                  htmlFor="library-sort-select"
+                  className="text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap"
                 >
-                  <X className="w-4 h-4" />
-                </button>
-              )}
+                  Sort:
+                </label>
+                <select
+                  id="library-sort-select"
+                  aria-label="Sort patterns"
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as PatternSortOption)}
+                  className="bg-white dark:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-100 focus:outline-none cursor-pointer pr-1"
+                >
+                  <option value="lastAccessedDesc">Last Accessed (Newest)</option>
+                  <option value="lastAccessedAsc">Last Accessed (Oldest)</option>
+                  <option value="createdDesc">Date Created (Newest)</option>
+                  <option value="createdAsc">Date Created (Oldest)</option>
+                  <option value="nameAsc">Name (A–Z)</option>
+                  <option value="nameDesc">Name (Z–A)</option>
+                </select>
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -701,10 +820,16 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
           {filteredProjects.length === 0 && (
             <div className="px-6 py-10 text-center space-y-2">
               <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
-                {activeFolderObj ? `No patterns directly inside "${activeFolderObj.name}"` : 'No matching patterns found'}
+                {searchQuery.trim()
+                  ? `No patterns matching "${searchQuery.trim()}"`
+                  : activeFolderObj
+                  ? `No patterns directly inside "${activeFolderObj.name}"`
+                  : 'No matching patterns found'}
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Move a pattern into this folder using its folder selector, or switch folders above.
+                {searchQuery.trim()
+                  ? 'Try a different pattern name or clear the search filter.'
+                  : 'Move a pattern into this folder using its folder selector, or switch folders above.'}
               </p>
               {(searchQuery || libraryScope !== 'all' || folderFilter !== 'all') && (
                 <button
@@ -837,6 +962,13 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
                             {p.sourceType.toUpperCase()} · {isPublic ? 'Public' : 'Private'} · Row{' '}
                             {p.counters.rowCount} · St {p.counters.stitchCount} · {p.notes.length}{' '}
                             {p.notes.length === 1 ? 'note' : 'notes'}
+                            {sortBy.startsWith('created')
+                              ? ` · Created ${formatShortLibraryDate(p.createdAt ?? p.updatedAt)}`
+                              : sortBy.startsWith('lastAccessed')
+                              ? p.lastAccessedAt === 0
+                                ? ' · Not opened yet'
+                                : ` · Opened ${formatShortLibraryDate(p.lastAccessedAt ?? p.updatedAt)}`
+                              : ''}
                             {!isOwner ? ` · By ${authorName}` : ''}
                             {isOwner && sharedList.length > 0 ? ` · Shared (${sharedList.length})` : ''}
                           </p>
