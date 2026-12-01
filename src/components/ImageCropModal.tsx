@@ -121,6 +121,19 @@ interface HorizonLineDraft {
   lengthPx: number;
 }
 
+interface LoupeState {
+  pctX: number;
+  pctY: number;
+  clientX: number;
+  clientY: number;
+  pointerType: string;
+  tool: 'crop' | 'straighten' | 'dewarp';
+  label?: string;
+}
+
+const LOUPE_SIZE = 132;
+const LOUPE_ZOOM = 3;
+
 const FULL_RECT: ImageCropRect = {
   xPercent: 0,
   yPercent: 0,
@@ -292,12 +305,14 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   const [pinPdfPageToBar, setPinPdfPageToBar] = useState(true);
   const [alsoSetPdfCoverThumb, setAlsoSetPdfCoverThumb] = useState(false);
   const [undoVersion, setUndoVersion] = useState(0);
+  const [loupeState, setLoupeState] = useState<LoupeState | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const stageWrapRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement>(null);
+  const loupeCanvasRef = useRef<HTMLCanvasElement>(null);
   const dragSessionRef = useRef<DragSession | null>(null);
   const dewarpDragRef = useRef<DewarpDragSession | null>(null);
   const horizonOriginRef = useRef<{ xPct: number; yPct: number } | null>(null);
@@ -416,6 +431,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     setCaptureOpenImmediately(true);
 
     setHorizonDraft(null);
+    setLoupeState(null);
     setAlsoUpdateThumbnail(false);
     setPinPdfPageToBar(true);
     setAlsoSetPdfCoverThumb(false);
@@ -666,6 +682,255 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
   const setActiveRect =
     mode === 'thumbnail' ? setThumbRect : mode === 'capture' ? setCaptureRect : setDisplayRect;
 
+  useEffect(() => {
+    setLoupeState(null);
+  }, [mode, displayTool, selectedPage, isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || !loupeState) return;
+    const canvas = loupeCanvasRef.current;
+    const img = imgRef.current;
+    const wrap = stageWrapRef.current;
+    if (!canvas || !img || !wrap || !natSize) return;
+
+    const bounds = wrap.getBoundingClientRect();
+    const dispW = Math.max(1, bounds.width);
+    const dispH = Math.max(1, bounds.height);
+    const natW = Math.max(1, img.naturalWidth || natSize.width);
+    const natH = Math.max(1, img.naturalHeight || natSize.height);
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    const cw = Math.round(LOUPE_SIZE * dpr);
+    const ch = Math.round(LOUPE_SIZE * dpr);
+    if (canvas.width !== cw || canvas.height !== ch) {
+      canvas.width = cw;
+      canvas.height = ch;
+    }
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.clearRect(0, 0, cw, ch);
+    ctx.fillStyle = '#0f172a';
+    ctx.fillRect(0, 0, cw, ch);
+
+    const { pctX, pctY, tool } = loupeState;
+    const natCenterX = (pctX / 100) * natW;
+    const natCenterY = (pctY / 100) * natH;
+    const halfSpanNatX = (LOUPE_SIZE / 2 / LOUPE_ZOOM) * (natW / dispW);
+    const halfSpanNatY = (LOUPE_SIZE / 2 / LOUPE_ZOOM) * (natH / dispH);
+
+    const wantedLeft = natCenterX - halfSpanNatX;
+    const wantedTop = natCenterY - halfSpanNatY;
+    const wantedW = halfSpanNatX * 2;
+    const wantedH = halfSpanNatY * 2;
+
+    const clampedLeft = Math.max(0, wantedLeft);
+    const clampedTop = Math.max(0, wantedTop);
+    const clampedRight = Math.min(natW, wantedLeft + wantedW);
+    const clampedBottom = Math.min(natH, wantedTop + wantedH);
+
+    if (clampedRight > clampedLeft && clampedBottom > clampedTop) {
+      const dstX = ((clampedLeft - wantedLeft) / wantedW) * cw;
+      const dstY = ((clampedTop - wantedTop) / wantedH) * ch;
+      const dstW = ((clampedRight - clampedLeft) / wantedW) * cw;
+      const dstH = ((clampedBottom - clampedTop) / wantedH) * ch;
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(
+        img,
+        clampedLeft,
+        clampedTop,
+        clampedRight - clampedLeft,
+        clampedBottom - clampedTop,
+        dstX,
+        dstY,
+        dstW,
+        dstH
+      );
+    }
+
+    const pctToLoupePx = (px: number, py: number) => ({
+      x: (((px - pctX) / 100) * dispW * LOUPE_ZOOM + LOUPE_SIZE / 2) * dpr,
+      y: (((py - pctY) / 100) * dispH * LOUPE_ZOOM + LOUPE_SIZE / 2) * dpr,
+    });
+
+    if (tool === 'crop') {
+      const tl = pctToLoupePx(activeRect.xPercent, activeRect.yPercent);
+      const br = pctToLoupePx(
+        activeRect.xPercent + activeRect.widthPercent,
+        activeRect.yPercent + activeRect.heightPercent
+      );
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, cw, ch);
+      ctx.rect(tl.x, tl.y, br.x - tl.x, br.y - tl.y);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.42)';
+      ctx.fill('evenodd');
+
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 2.2 * dpr;
+      ctx.strokeRect(tl.x, tl.y, br.x - tl.x, br.y - tl.y);
+      ctx.strokeStyle = '#0F5C6E';
+      ctx.lineWidth = 1 * dpr;
+      ctx.strokeRect(tl.x, tl.y, br.x - tl.x, br.y - tl.y);
+      ctx.restore();
+    } else if (tool === 'straighten' && horizonDraft) {
+      const refY = pctToLoupePx(pctX, horizonDraft.startPct.y).y;
+      const p1 = pctToLoupePx(horizonDraft.startPct.x, horizonDraft.startPct.y);
+      const p2 = pctToLoupePx(horizonDraft.endPct.x, horizonDraft.endPct.y);
+
+      ctx.save();
+      ctx.setLineDash([4 * dpr, 4 * dpr]);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+      ctx.lineWidth = 1.2 * dpr;
+      ctx.beginPath();
+      ctx.moveTo(0, refY);
+      ctx.lineTo(cw, refY);
+      ctx.stroke();
+
+      ctx.setLineDash([]);
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 3 * dpr;
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#D97706';
+      ctx.lineWidth = 1.6 * dpr;
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.stroke();
+      ctx.restore();
+    } else if (tool === 'dewarp') {
+      const meshDewarp = cloneBookDewarp(activeDewarpRaw);
+      const steps = 16;
+      const boundaryPts: Array<{ x: number; y: number }> = [];
+      for (let i = 0; i <= steps; i++) {
+        const pt = evaluateDewarpGridPoint(meshDewarp, i / steps, 0);
+        boundaryPts.push(pctToLoupePx(pt.x, pt.y));
+      }
+      for (let i = 1; i <= steps; i++) {
+        const pt = evaluateDewarpGridPoint(meshDewarp, 1, i / steps);
+        boundaryPts.push(pctToLoupePx(pt.x, pt.y));
+      }
+      for (let i = 1; i <= steps; i++) {
+        const pt = evaluateDewarpGridPoint(meshDewarp, 1 - i / steps, 1);
+        boundaryPts.push(pctToLoupePx(pt.x, pt.y));
+      }
+      for (let i = 1; i <= steps; i++) {
+        const pt = evaluateDewarpGridPoint(meshDewarp, 0, 1 - i / steps);
+        boundaryPts.push(pctToLoupePx(pt.x, pt.y));
+      }
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, cw, ch);
+      if (boundaryPts.length > 0) {
+        ctx.moveTo(boundaryPts[0].x, boundaryPts[0].y);
+        for (let i = 1; i < boundaryPts.length; i++) {
+          ctx.lineTo(boundaryPts[i].x, boundaryPts[i].y);
+        }
+        ctx.closePath();
+      }
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.42)';
+      ctx.fill('evenodd');
+
+      ctx.setLineDash([4 * dpr, 3 * dpr]);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.68)';
+      ctx.lineWidth = 1 * dpr;
+      for (const frac of [0.2, 0.4, 0.6, 0.8]) {
+        ctx.beginPath();
+        for (let i = 0; i <= steps; i++) {
+          const gp = evaluateDewarpGridPoint(meshDewarp, i / steps, frac);
+          const lp = pctToLoupePx(gp.x, gp.y);
+          if (i === 0) ctx.moveTo(lp.x, lp.y);
+          else ctx.lineTo(lp.x, lp.y);
+        }
+        ctx.stroke();
+
+        ctx.beginPath();
+        for (let i = 0; i <= steps; i++) {
+          const gp = evaluateDewarpGridPoint(meshDewarp, frac, i / steps);
+          const lp = pctToLoupePx(gp.x, gp.y);
+          if (i === 0) ctx.moveTo(lp.x, lp.y);
+          else ctx.lineTo(lp.x, lp.y);
+        }
+        ctx.stroke();
+      }
+
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      if (boundaryPts.length > 0) {
+        ctx.moveTo(boundaryPts[0].x, boundaryPts[0].y);
+        for (let i = 1; i < boundaryPts.length; i++) {
+          ctx.lineTo(boundaryPts[i].x, boundaryPts[i].y);
+        }
+        ctx.closePath();
+      }
+      ctx.strokeStyle = '#8B5CF6';
+      ctx.lineWidth = 2.4 * dpr;
+      ctx.stroke();
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 1 * dpr;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Precision crosshair centered in the 3x zoom box
+    const midX = cw / 2;
+    const midY = ch / 2;
+    const gap = 5.5 * dpr;
+    const arm = 22 * dpr;
+    const accent =
+      tool === 'straighten' ? '#FBBF24' : tool === 'dewarp' ? '#A78BFA' : '#38BDF8';
+
+    ctx.save();
+    // Subtle full-span alignment guide hairlines
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.28)';
+    ctx.lineWidth = 2 * dpr;
+    ctx.beginPath();
+    ctx.moveTo(0, midY);
+    ctx.lineTo(cw, midY);
+    ctx.moveTo(midX, 0);
+    ctx.lineTo(midX, ch);
+    ctx.stroke();
+
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.42)';
+    ctx.lineWidth = 1 * dpr;
+    ctx.beginPath();
+    ctx.moveTo(0, midY);
+    ctx.lineTo(cw, midY);
+    ctx.moveTo(midX, 0);
+    ctx.lineTo(midX, ch);
+    ctx.stroke();
+
+    // Crisp crosshair arms leaving the exact center pixel clear
+    const drawArm = (x1: number, y1: number, x2: number, y2: number) => {
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.85)';
+      ctx.lineWidth = 3 * dpr;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.5 * dpr;
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+    };
+    drawArm(midX - arm, midY, midX - gap, midY);
+    drawArm(midX + gap, midY, midX + arm, midY);
+    drawArm(midX, midY - arm, midX, midY - gap);
+    drawArm(midX, midY + gap, midX, midY + arm);
+    ctx.restore();
+  }, [isOpen, loupeState, sourceUrl, activeRect, horizonDraft, activeDewarpRaw, natSize]);
+
   const pixelSummary = useMemo(() => {
     if (!natSize) return null;
     const wPx = Math.max(1, Math.round((activeRect.widthPercent / 100) * natSize.width));
@@ -909,6 +1174,77 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     return { angleDeg: round2(angleDeg), lengthPx };
   };
 
+  const getCropHandlePoint = (
+    handle: DragHandle,
+    rect: ImageCropRect,
+    curPct: { x: number; y: number }
+  ): { x: number; y: number; label: string } => {
+    switch (handle) {
+      case 'nw':
+        return { x: rect.xPercent, y: rect.yPercent, label: 'Top-Left' };
+      case 'ne':
+        return { x: rect.xPercent + rect.widthPercent, y: rect.yPercent, label: 'Top-Right' };
+      case 'sw':
+        return { x: rect.xPercent, y: rect.yPercent + rect.heightPercent, label: 'Bottom-Left' };
+      case 'se':
+        return {
+          x: rect.xPercent + rect.widthPercent,
+          y: rect.yPercent + rect.heightPercent,
+          label: 'Bottom-Right',
+        };
+      case 'n':
+        return {
+          x: clamp(curPct.x, rect.xPercent, rect.xPercent + rect.widthPercent),
+          y: rect.yPercent,
+          label: 'Top Edge',
+        };
+      case 's':
+        return {
+          x: clamp(curPct.x, rect.xPercent, rect.xPercent + rect.widthPercent),
+          y: rect.yPercent + rect.heightPercent,
+          label: 'Bottom Edge',
+        };
+      case 'w':
+        return {
+          x: rect.xPercent,
+          y: clamp(curPct.y, rect.yPercent, rect.yPercent + rect.heightPercent),
+          label: 'Left Edge',
+        };
+      case 'e':
+        return {
+          x: rect.xPercent + rect.widthPercent,
+          y: clamp(curPct.y, rect.yPercent, rect.yPercent + rect.heightPercent),
+          label: 'Right Edge',
+        };
+      default:
+        return { x: curPct.x, y: curPct.y, label: 'Crop' };
+    }
+  };
+
+  const getDewarpHandlePoint = (
+    handle: DewarpHandle,
+    dewarp: BookDewarpConfig
+  ): { x: number; y: number; label: string } => {
+    switch (handle) {
+      case 'tl':
+        return { x: dewarp.tl.x, y: dewarp.tl.y, label: 'TL Corner' };
+      case 'tr':
+        return { x: dewarp.tr.x, y: dewarp.tr.y, label: 'TR Corner' };
+      case 'br':
+        return { x: dewarp.br.x, y: dewarp.br.y, label: 'BR Corner' };
+      case 'bl':
+        return { x: dewarp.bl.x, y: dewarp.bl.y, label: 'BL Corner' };
+      case 'topCurve':
+        return { ...evaluateDewarpGridPoint(dewarp, 0.5, 0), label: 'Top Curve' };
+      case 'bottomCurve':
+        return { ...evaluateDewarpGridPoint(dewarp, 0.5, 1), label: 'Bottom Curve' };
+      case 'leftCurve':
+        return { ...evaluateDewarpGridPoint(dewarp, 0, 0.5), label: 'Left Curve' };
+      case 'rightCurve':
+        return { ...evaluateDewarpGridPoint(dewarp, 1, 0.5), label: 'Right Curve' };
+    }
+  };
+
   const startDewarpDrag = (handle: DewarpHandle, e: React.PointerEvent<HTMLElement>) => {
     e.preventDefault();
     e.stopPropagation();
@@ -916,15 +1252,26 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
     if (!wrap) return;
     wrap.setPointerCapture(e.pointerId);
     const startPct = getPointerPct(e.clientX, e.clientY);
+    const currentDewarp = cloneBookDewarp(activeDewarpRaw);
+    const pt = getDewarpHandlePoint(handle, currentDewarp);
     dewarpDragRef.current = {
       handle,
       startPct,
-      startDewarp: cloneBookDewarp(activeDewarpRaw),
+      startDewarp: currentDewarp,
       startRect: {
         ...activeRect,
         dewarp: activeDewarpRaw ? cloneBookDewarp(activeDewarpRaw) : null,
       },
     };
+    setLoupeState({
+      pctX: clamp(pt.x, 0, 100),
+      pctY: clamp(pt.y, 0, 100),
+      clientX: e.clientX,
+      clientY: e.clientY,
+      pointerType: e.pointerType,
+      tool: 'dewarp',
+      label: pt.label,
+    });
   };
 
   const applyDewarpUpdate = (nextDewarp: BookDewarpConfig | null) => {
@@ -960,6 +1307,15 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
         angleDeg: 0,
         lengthPx: 0,
       });
+      setLoupeState({
+        pctX: originPct.x,
+        pctY: originPct.y,
+        clientX: e.clientX,
+        clientY: e.clientY,
+        pointerType: e.pointerType,
+        tool: 'straighten',
+        label: '0.0°',
+      });
       return;
     }
 
@@ -970,12 +1326,28 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
       startRect: activeRect,
       drawOriginPct: originPct,
     };
+
+    if (handle === 'move') {
+      setLoupeState(null);
+    } else {
+      const pt = getCropHandlePoint(handle, activeRect, originPct);
+      setLoupeState({
+        pctX: pt.x,
+        pctY: pt.y,
+        clientX: e.clientX,
+        clientY: e.clientY,
+        pointerType: e.pointerType,
+        tool: 'crop',
+        label: pt.label,
+      });
+    }
   };
 
   const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const curPct = getPointerPct(e.clientX, e.clientY);
+
     if (supportsStraighten && displayTool === 'dewarp' && dewarpDragRef.current) {
       const drag = dewarpDragRef.current;
-      const curPct = getPointerPct(e.clientX, e.clientY);
       const dxPct = curPct.x - drag.startPct.x;
       const dyPct = curPct.y - drag.startPct.y;
       const next = cloneBookDewarp(drag.startDewarp);
@@ -1002,12 +1374,21 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
       const cleanedNext = isDewarpActive(next) ? next : null;
       drag.latestDewarp = cleanedNext;
       applyDewarpUpdate(cleanedNext);
+      const pt = getDewarpHandlePoint(drag.handle, next);
+      setLoupeState({
+        pctX: clamp(pt.x, 0, 100),
+        pctY: clamp(pt.y, 0, 100),
+        clientX: e.clientX,
+        clientY: e.clientY,
+        pointerType: e.pointerType,
+        tool: 'dewarp',
+        label: pt.label,
+      });
       return;
     }
 
     if (supportsStraighten && displayTool === 'straighten' && horizonOriginRef.current) {
       const origin = { x: horizonOriginRef.current.xPct, y: horizonOriginRef.current.yPct };
-      const curPct = getPointerPct(e.clientX, e.clientY);
       const { angleDeg, lengthPx } = computeHorizonMeasure(origin, curPct);
       setHorizonDraft({
         startPct: origin,
@@ -1015,47 +1396,156 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
         angleDeg,
         lengthPx,
       });
+      setLoupeState({
+        pctX: curPct.x,
+        pctY: curPct.y,
+        clientX: e.clientX,
+        clientY: e.clientY,
+        pointerType: e.pointerType,
+        tool: 'straighten',
+        label: `${angleDeg > 0 ? '+' : ''}${angleDeg.toFixed(1)}°`,
+      });
       return;
     }
 
     const session = dragSessionRef.current;
     const wrap = stageWrapRef.current;
-    if (!session || !wrap) return;
-    const bounds = wrap.getBoundingClientRect();
-    if (bounds.width <= 0 || bounds.height <= 0) return;
+    if (session && wrap) {
+      const bounds = wrap.getBoundingClientRect();
+      if (bounds.width <= 0 || bounds.height <= 0) return;
 
-    const dxPct = ((e.clientX - session.startX) / bounds.width) * 100;
-    const dyPct = ((e.clientY - session.startY) / bounds.height) * 100;
-    const curPct = getPointerPct(e.clientX, e.clientY);
+      const dxPct = ((e.clientX - session.startX) / bounds.width) * 100;
+      const dyPct = ((e.clientY - session.startY) / bounds.height) * 100;
 
-    const nextRect =
-      mode === 'thumbnail'
-        ? applySquareDrag(
-            session.handle,
-            dxPct,
-            dyPct,
-            session.startRect,
-            session.drawOriginPct,
-            curPct
-          )
-        : {
-            ...applyFreeDrag(
+      const nextRect =
+        mode === 'thumbnail'
+          ? applySquareDrag(
               session.handle,
               dxPct,
               dyPct,
               session.startRect,
               session.drawOriginPct,
               curPct
-            ),
-            rotationDeg: rotationDeg,
-            dewarp: activeDewarpRaw,
-          };
+            )
+          : {
+              ...applyFreeDrag(
+                session.handle,
+                dxPct,
+                dyPct,
+                session.startRect,
+                session.drawOriginPct,
+                curPct
+              ),
+              rotationDeg: rotationDeg,
+              dewarp: activeDewarpRaw,
+            };
 
-    session.latestRect = nextRect;
-    setActiveRect(nextRect);
+      session.latestRect = nextRect;
+      setActiveRect(nextRect);
+
+      if (session.handle === 'move') {
+        setLoupeState(null);
+      } else {
+        const pt = getCropHandlePoint(session.handle, nextRect, curPct);
+        setLoupeState({
+          pctX: pt.x,
+          pctY: pt.y,
+          clientX: e.clientX,
+          clientY: e.clientY,
+          pointerType: e.pointerType,
+          tool: 'crop',
+          label: pt.label,
+        });
+      }
+      return;
+    }
+
+    // Hover precision loupe for mouse/pen before pressing down
+    if (e.pointerType === 'touch') {
+      return;
+    }
+
+    if (supportsStraighten && displayTool === 'straighten') {
+      setLoupeState({
+        pctX: curPct.x,
+        pctY: curPct.y,
+        clientX: e.clientX,
+        clientY: e.clientY,
+        pointerType: e.pointerType,
+        tool: 'straighten',
+        label: 'Level',
+      });
+      return;
+    }
+
+    if (supportsStraighten && displayTool === 'dewarp') {
+      const targetEl = e.target as HTMLElement | null;
+      const dewarpBtn = targetEl?.closest('[data-dewarp-handle]') as HTMLElement | null;
+      const handleKey = dewarpBtn?.getAttribute('data-dewarp-handle') as DewarpHandle | null;
+      if (handleKey) {
+        const pt = getDewarpHandlePoint(handleKey, cloneBookDewarp(activeDewarpRaw));
+        setLoupeState({
+          pctX: clamp(pt.x, 0, 100),
+          pctY: clamp(pt.y, 0, 100),
+          clientX: e.clientX,
+          clientY: e.clientY,
+          pointerType: e.pointerType,
+          tool: 'dewarp',
+          label: pt.label,
+        });
+      } else {
+        setLoupeState({
+          pctX: curPct.x,
+          pctY: curPct.y,
+          clientX: e.clientX,
+          clientY: e.clientY,
+          pointerType: e.pointerType,
+          tool: 'dewarp',
+          label: 'Dewarp',
+        });
+      }
+      return;
+    }
+
+    const targetEl = e.target as HTMLElement | null;
+    const cropHandleEl = targetEl?.closest('[data-crop-handle]') as HTMLElement | null;
+    const cropHandleKey = cropHandleEl?.getAttribute('data-crop-handle') as DragHandle | null;
+    if (cropHandleKey) {
+      const pt = getCropHandlePoint(cropHandleKey, activeRect, curPct);
+      setLoupeState({
+        pctX: pt.x,
+        pctY: pt.y,
+        clientX: e.clientX,
+        clientY: e.clientY,
+        pointerType: e.pointerType,
+        tool: 'crop',
+        label: pt.label,
+      });
+      return;
+    }
+
+    const insideMoveFrame = Boolean(targetEl?.closest('[data-crop-frame]'));
+    if (insideMoveFrame) {
+      setLoupeState(null);
+      return;
+    }
+
+    setLoupeState({
+      pctX: curPct.x,
+      pctY: curPct.y,
+      clientX: e.clientX,
+      clientY: e.clientY,
+      pointerType: e.pointerType,
+      tool: 'crop',
+      label: 'Crop',
+    });
   };
 
   const finishDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch') {
+      setLoupeState(null);
+    }
+
     if (dewarpDragRef.current) {
       const finishedDewarp = dewarpDragRef.current;
       dewarpDragRef.current = null;
@@ -1537,6 +2027,11 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                 onPointerMove={handleStagePointerMove}
                 onPointerUp={finishDrag}
                 onPointerCancel={finishDrag}
+                onPointerLeave={() => {
+                  if (!dragSessionRef.current && !dewarpDragRef.current && !horizonOriginRef.current) {
+                    setLoupeState(null);
+                  }
+                }}
                 style={{ touchAction: 'none' }}
                 className={`relative inline-block m-auto max-w-full overflow-hidden rounded-lg border border-slate-300 dark:border-slate-700 bg-white shadow-sm select-none ${
                   supportsStraighten && displayTool === 'dewarp' ? 'cursor-default' : 'cursor-crosshair'
@@ -1555,6 +2050,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                 {/* Selected Crop Frame with Dimmed Outside Scrim (hidden while editing Book Dewarp mesh) */}
                 {!(supportsStraighten && displayTool === 'dewarp') && (
                 <div
+                  data-crop-frame="true"
                   onPointerDown={
                     supportsStraighten && displayTool === 'straighten'
                       ? undefined
@@ -1586,24 +2082,28 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                       {/* Corner Resize Handles */}
                       <button
                         type="button"
+                        data-crop-handle="nw"
                         aria-label="Resize top-left corner"
                         onPointerDown={(e) => startDrag('nw', e)}
                         className="absolute -top-2 -left-2 w-4 h-4 rounded-full bg-[#0F5C6E] border-2 border-white shadow cursor-nwse-resize"
                       />
                       <button
                         type="button"
+                        data-crop-handle="ne"
                         aria-label="Resize top-right corner"
                         onPointerDown={(e) => startDrag('ne', e)}
                         className="absolute -top-2 -right-2 w-4 h-4 rounded-full bg-[#0F5C6E] border-2 border-white shadow cursor-nesw-resize"
                       />
                       <button
                         type="button"
+                        data-crop-handle="sw"
                         aria-label="Resize bottom-left corner"
                         onPointerDown={(e) => startDrag('sw', e)}
                         className="absolute -bottom-2 -left-2 w-4 h-4 rounded-full bg-[#0F5C6E] border-2 border-white shadow cursor-nesw-resize"
                       />
                       <button
                         type="button"
+                        data-crop-handle="se"
                         aria-label="Resize bottom-right corner"
                         onPointerDown={(e) => startDrag('se', e)}
                         className="absolute -bottom-2 -right-2 w-4 h-4 rounded-full bg-[#0F5C6E] border-2 border-white shadow cursor-nwse-resize"
@@ -1612,24 +2112,28 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                       {/* Edge Resize Handles */}
                       <button
                         type="button"
+                        data-crop-handle="n"
                         aria-label="Resize top edge"
                         onPointerDown={(e) => startDrag('n', e)}
                         className="absolute -top-1.5 left-1/2 -translate-x-1/2 w-6 h-3 rounded-full bg-white border border-slate-500 shadow cursor-ns-resize"
                       />
                       <button
                         type="button"
+                        data-crop-handle="s"
                         aria-label="Resize bottom edge"
                         onPointerDown={(e) => startDrag('s', e)}
                         className="absolute -bottom-1.5 left-1/2 -translate-x-1/2 w-6 h-3 rounded-full bg-white border border-slate-500 shadow cursor-ns-resize"
                       />
                       <button
                         type="button"
+                        data-crop-handle="w"
                         aria-label="Resize left edge"
                         onPointerDown={(e) => startDrag('w', e)}
                         className="absolute top-1/2 -left-1.5 -translate-y-1/2 w-3 h-6 rounded-full bg-white border border-slate-500 shadow cursor-ew-resize"
                       />
                       <button
                         type="button"
+                        data-crop-handle="e"
                         aria-label="Resize right edge"
                         onPointerDown={(e) => startDrag('e', e)}
                         className="absolute top-1/2 -right-1.5 -translate-y-1/2 w-3 h-6 rounded-full bg-white border border-slate-500 shadow cursor-ew-resize"
@@ -1691,6 +2195,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                         <button
                           key={corner.key}
                           type="button"
+                          data-dewarp-handle={corner.key}
                           aria-label={`Drag ${corner.label}`}
                           onPointerDown={(e) => startDewarpDrag(corner.key, e)}
                           style={{
@@ -1715,6 +2220,7 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
                         <button
                           key={edge.key}
                           type="button"
+                          data-dewarp-handle={edge.key}
                           aria-label={`Adjust ${edge.label}`}
                           onPointerDown={(e) => startDewarpDrag(edge.key, e)}
                           style={{
@@ -2343,6 +2849,52 @@ export const ImageCropModal: React.FC<ImageCropModalProps> = ({
           </div>
         </div>
       </div>
+
+      {/* 3x Precision Zoom Loupe around cursor during straighten, crop, or dewarp point picking */}
+      {loupeState && sourceUrl && !isRenderingPage && natSize && (() => {
+        const vw = typeof window !== 'undefined' ? window.innerWidth : 1024;
+        const vh = typeof window !== 'undefined' ? window.innerHeight : 768;
+        const half = LOUPE_SIZE / 2;
+        const left = clamp(loupeState.clientX, half + 8, vw - half - 8);
+        let top = loupeState.clientY;
+        if (loupeState.pointerType === 'touch') {
+          top =
+            loupeState.clientY - half - 56 >= 10
+              ? loupeState.clientY - half - 56
+              : Math.min(vh - half - 8, loupeState.clientY + half + 56);
+        } else {
+          top = clamp(loupeState.clientY, half + 8, vh - half - 8);
+        }
+
+        return (
+          <div
+            aria-hidden="true"
+            style={{
+              left: `${left}px`,
+              top: `${top}px`,
+              width: `${LOUPE_SIZE}px`,
+              height: `${LOUPE_SIZE}px`,
+            }}
+            className="fixed z-[70] -translate-x-1/2 -translate-y-1/2 pointer-events-none select-none rounded-xl border-2 border-white shadow-2xl ring-1 ring-slate-900/45 dark:ring-white/25 overflow-hidden bg-slate-900"
+          >
+            <canvas
+              ref={loupeCanvasRef}
+              style={{ width: LOUPE_SIZE, height: LOUPE_SIZE }}
+              className="block w-full h-full"
+            />
+            <div className="absolute bottom-1 left-1 right-1 flex items-center justify-between gap-1 pointer-events-none">
+              <span className="px-1.5 py-0.5 rounded bg-slate-900/80 text-white text-[10px] font-mono-tabular font-bold leading-none">
+                {LOUPE_ZOOM}×
+              </span>
+              {loupeState.label && (
+                <span className="px-1.5 py-0.5 rounded bg-slate-900/80 text-slate-100 text-[10px] font-mono-tabular font-medium leading-none truncate">
+                  {loupeState.label}
+                </span>
+              )}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 
