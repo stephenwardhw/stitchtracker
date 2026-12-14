@@ -2,18 +2,14 @@ const fs = require('fs');
 const path = require('path');
 
 function readBuildInfo() {
-  let version = '';
-  let buildNumber = 1;
+  let buildNumber = null;
   let builtAt = '';
 
   try {
     const raw = fs.readFileSync(path.join(__dirname, 'build-info.json'), 'utf8');
     const parsed = JSON.parse(raw);
-    if (typeof parsed.buildNumber === 'number') {
-      buildNumber = parsed.buildNumber;
-    }
-    if (typeof parsed.version === 'string' && parsed.version.trim()) {
-      version = parsed.version.trim();
+    if (typeof parsed.buildNumber === 'number' && Number.isFinite(parsed.buildNumber) && parsed.buildNumber >= 0) {
+      buildNumber = Math.floor(parsed.buildNumber);
     }
     if (typeof parsed.builtAt === 'string') {
       builtAt = parsed.builtAt;
@@ -22,21 +18,25 @@ function readBuildInfo() {
     // ignore missing/malformed build-info.json
   }
 
-  if (!version) {
+  if (buildNumber === null) {
     try {
       const pkgRaw = fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8');
       const pkg = JSON.parse(pkgRaw);
-      if (typeof pkg.version === 'string' && pkg.version.trim()) {
-        version = pkg.version.trim();
+      if (typeof pkg.version === 'string') {
+        const match = pkg.version.trim().match(/^1\.0\.(\d+)$/);
+        if (match) {
+          buildNumber = Number(match[1]);
+        }
       }
     } catch {
       // ignore missing/malformed package.json
     }
   }
 
+  const finalBuildNumber = buildNumber ?? 1;
   return {
-    version: version || `1.0.${buildNumber}`,
-    buildNumber,
+    version: `1.0.${finalBuildNumber}`,
+    buildNumber: finalBuildNumber,
     builtAt,
   };
 }

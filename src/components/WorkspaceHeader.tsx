@@ -331,17 +331,10 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
           Rowline
         </a>
         <span
-          title={
-            buildInfo.isoTime
-              ? `Version ${buildInfo.buildLabel} · ${buildInfo.isoTime}`
-              : `Version ${buildInfo.buildLabel}`
-          }
+          title={`Version ${buildInfo.buildLabel}`}
           className="text-[11px] font-mono-tabular text-slate-400 dark:text-slate-500 whitespace-nowrap shrink-0"
         >
           {buildInfo.buildLabel}
-          {buildInfo.formattedTime && (
-            <span className="hidden md:inline"> · {buildInfo.formattedTime}</span>
-          )}
         </span>
       </div>
 

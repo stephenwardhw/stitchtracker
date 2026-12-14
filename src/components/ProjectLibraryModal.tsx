@@ -30,7 +30,6 @@ import {
 } from 'lucide-react';
 import { AuthUser, KnittingProject, LibraryFolder, PatternProject } from '../types/pattern';
 import { DirectoryUser, fetchUserDirectory } from '../utils/api';
-import { getFormattedBuildInfo } from '../utils/buildInfo';
 import { formatPinnedEntry, parsePinnedEntry } from '../utils/storage';
 import { fileToThumbnailDataUrl } from '../utils/thumbnail';
 import { ConfirmModal } from './ConfirmModal';
@@ -146,7 +145,6 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
   onOpenAdmin,
   onLogout,
 }) => {
-  const buildInfo = getFormattedBuildInfo();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const thumbInputRef = useRef<HTMLInputElement>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -1581,11 +1579,7 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
           })}
         </div>
 
-        <div className="px-5 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-wrap items-center justify-between gap-3 text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400">
-          <span>
-            Rowline · {buildInfo.buildLabel}
-            {buildInfo.formattedTime ? ` · ${buildInfo.formattedTime}` : ''}
-          </span>
+        <div className="px-5 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex flex-wrap items-center justify-end gap-3 text-[11px] font-mono-tabular text-slate-500 dark:text-slate-400">
           <div className="flex items-center gap-3 font-sans">
             <button
               type="button"

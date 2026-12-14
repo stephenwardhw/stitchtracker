@@ -79,17 +79,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
             Rowline
           </span>
           <span
-            title={
-              buildInfo.isoTime
-                ? `Build ${buildInfo.buildNumber} · ${buildInfo.isoTime}`
-                : `Build ${buildInfo.buildNumber}`
-            }
+            title={`Version ${buildInfo.buildLabel}`}
             className="text-[11px] font-mono-tabular text-slate-400 dark:text-slate-500 whitespace-nowrap shrink-0"
           >
             {buildInfo.buildLabel}
-            {buildInfo.formattedTime && (
-              <span className="hidden sm:inline"> · {buildInfo.formattedTime}</span>
-            )}
           </span>
         </div>
         <div className="flex items-center gap-3 shrink-0">

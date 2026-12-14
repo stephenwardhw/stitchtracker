@@ -9,13 +9,12 @@ function loadBuildInfo(): { version: string; buildNumber: number; builtAt: strin
   try {
     const raw = fs.readFileSync(path.resolve(__dirname, 'build-info.json'), 'utf8');
     const parsed = JSON.parse(raw);
-    const buildNumber = typeof parsed.buildNumber === 'number' ? parsed.buildNumber : 1;
-    const version =
-      typeof parsed.version === 'string' && /^\d+\.\d+\.\d+$/.test(parsed.version.trim())
-        ? parsed.version.trim()
-        : `1.0.${buildNumber}`;
+    const buildNumber =
+      typeof parsed.buildNumber === 'number' && Number.isFinite(parsed.buildNumber) && parsed.buildNumber >= 0
+        ? Math.floor(parsed.buildNumber)
+        : 1;
     return {
-      version,
+      version: `1.0.${buildNumber}`,
       buildNumber,
       builtAt: typeof parsed.builtAt === 'string' ? parsed.builtAt : '',
     };

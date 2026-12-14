@@ -1803,11 +1803,6 @@ export const PatternCanvas: React.FC<PatternCanvasProps> = ({
                         <span>Edit Custom Grid</span>
                       </button>
                     )}
-
-                    <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
-                    <div className="px-3.5 py-1 text-[10px] font-mono-tabular text-slate-400">
-                      Build {__APP_BUILD__}
-                    </div>
                   </div>
                 )}
               </div>

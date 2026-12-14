@@ -302,17 +302,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             Rowline Admin
           </span>
           <span
-            title={
-              buildInfo.isoTime
-                ? `Build ${buildInfo.buildNumber} · ${buildInfo.isoTime}`
-                : `Build ${buildInfo.buildNumber}`
-            }
+            title={`Version ${buildInfo.buildLabel}`}
             className="text-[11px] font-mono-tabular text-slate-400 dark:text-slate-500 whitespace-nowrap shrink-0"
           >
             {buildInfo.buildLabel}
-            {buildInfo.formattedTime && (
-              <span className="hidden md:inline"> · {buildInfo.formattedTime}</span>
-            )}
           </span>
         </div>
 
