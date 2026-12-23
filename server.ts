@@ -82,9 +82,14 @@ import {
 } from './server/store.ts';
 import {
   getAdminNetworkConfig,
+  getClientIp,
+  getRawSocketIp,
   guardAdminPageRequest,
+  isAdminRoutePath,
   isRequestAllowedForAdmin,
   requireAdminNetwork,
+  sanitizeLogValue,
+  sanitizeRequestUrl,
 } from './server/adminNetwork.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -978,6 +983,46 @@ async function createApp() {
   } else {
     console.log('[AdminNetwork] /admin VPN IP restriction disabled via ADMIN_VPN_RESTRICT_ENABLED=false');
   }
+
+  const requestLogEnv = process.env.REQUEST_LOG_ENABLED?.trim().toLowerCase();
+  const requestLogEnabled = !['false', '0', 'no', 'off'].includes(requestLogEnv || '');
+  if (requestLogEnabled) {
+    app.use((req, res, next) => {
+      const startNs = process.hrtime.bigint();
+      const requestPath = req.path || '';
+      const requestUrl = req.originalUrl || req.url;
+      res.on('finish', () => {
+        const durationMs = Number(process.hrtime.bigint() - startNs) / 1e6;
+        const clientIp = sanitizeLogValue(getClientIp(req) || 'unknown', 100);
+        const socketIp = sanitizeLogValue(getRawSocketIp(req) || 'unknown', 100);
+        const xffHeader = req.get('x-forwarded-for');
+        const safeUrl = sanitizeRequestUrl(requestUrl);
+        const method = sanitizeLogValue(req.method || 'GET', 16);
+        const parts = [
+          `[HTTP] ${method} ${safeUrl} ${res.statusCode} ${Math.round(durationMs)}ms`,
+          `ip=${clientIp}`,
+        ];
+        if (socketIp && socketIp !== clientIp) {
+          parts.push(`socket=${socketIp}`);
+        }
+        if (xffHeader) {
+          parts.push(`xff="${sanitizeLogValue(xffHeader, 200)}"`);
+        }
+        const pathLower = requestPath.toLowerCase();
+        if (
+          isAdminRoutePath(requestPath) ||
+          pathLower === '/api/admin' ||
+          pathLower.startsWith('/api/admin/') ||
+          pathLower === '/api/auth/me'
+        ) {
+          parts.push(`adminAllowed=${isRequestAllowedForAdmin(req)}`);
+        }
+        console.log(parts.join(' '));
+      });
+      next();
+    });
+  }
+
   app.use('/api', express.json({ limit: '36mb' }));
   app.use('/api', requireCsrf);
   app.use('/api/admin', requireAdminNetwork);

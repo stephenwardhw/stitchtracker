@@ -216,6 +216,54 @@ export function getClientIp(req: Request): string {
   return normalizeIpString(candidate);
 }
 
+export function getRawSocketIp(req: Request): string {
+  return normalizeIpString(req.socket?.remoteAddress || '');
+}
+
+const SENSITIVE_QUERY_KEYS = new Set([
+  'token',
+  'code',
+  'password',
+  'passwd',
+  'pwd',
+  'resetcode',
+  'setupcode',
+  'key',
+  'apikey',
+  'secret',
+  'auth',
+  'session',
+  'access_token',
+  'refresh_token',
+  'id_token',
+]);
+
+export function sanitizeLogValue(value: string, maxLength = 300): string {
+  const cleaned = value.replace(/[\x00-\x1f\x7f]/g, ' ');
+  return cleaned.length > maxLength ? `${cleaned.slice(0, maxLength)}…` : cleaned;
+}
+
+export function sanitizeRequestUrl(rawUrl: string): string {
+  const qIndex = rawUrl.indexOf('?');
+  if (qIndex === -1) {
+    return sanitizeLogValue(rawUrl, 300);
+  }
+  const pathname = rawUrl.slice(0, qIndex);
+  const queryString = rawUrl.slice(qIndex + 1);
+  try {
+    const params = new URLSearchParams(queryString);
+    for (const key of Array.from(params.keys())) {
+      if (SENSITIVE_QUERY_KEYS.has(key.toLowerCase())) {
+        params.set(key, '[REDACTED]');
+      }
+    }
+    const serialized = params.toString();
+    return sanitizeLogValue(serialized ? `${pathname}?${serialized}` : pathname, 300);
+  } catch {
+    return sanitizeLogValue(pathname, 300);
+  }
+}
+
 export function isIpAllowedByCidrs(rawIp: string, cidrs: ParsedCidr[]): boolean {
   const ip = normalizeIpString(rawIp);
   const family = net.isIP(ip);
@@ -318,8 +366,9 @@ export function requireAdminNetwork(req: Request, res: Response, next: NextFunct
     next();
     return;
   }
-  const clientIp = getClientIp(req) || 'unknown';
-  console.warn(`[AdminNetwork] Blocked API request ${req.method} ${req.originalUrl} from ${clientIp}`);
+  const clientIp = sanitizeLogValue(getClientIp(req) || 'unknown', 100);
+  const safeUrl = sanitizeRequestUrl(req.originalUrl || req.url);
+  console.warn(`[AdminNetwork] Blocked API request ${req.method} ${safeUrl} from ${clientIp}`);
   res.setHeader('Cache-Control', 'no-store');
   res.status(403).json({
     error: 'Administration is restricted to the local VPN network.',
@@ -335,8 +384,9 @@ export function guardAdminPageRequest(req: Request, res: Response, next: NextFun
     next();
     return;
   }
-  const clientIp = getClientIp(req) || 'unknown';
-  console.warn(`[AdminNetwork] Blocked page request ${req.method} ${req.originalUrl} from ${clientIp}`);
+  const clientIp = sanitizeLogValue(getClientIp(req) || 'unknown', 100);
+  const safeUrl = sanitizeRequestUrl(req.originalUrl || req.url);
+  console.warn(`[AdminNetwork] Blocked page request ${req.method} ${safeUrl} from ${clientIp}`);
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
