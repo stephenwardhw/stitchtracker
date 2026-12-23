@@ -112,6 +112,7 @@ interface ProjectLibraryModalProps {
   onTogglePatternInKnittingProject?: (patternId: string) => Promise<void>;
   onOpenAccount: () => void;
   onOpenAdmin: () => void;
+  adminNetworkAllowed?: boolean;
   onLogout: () => Promise<void>;
 }
 
@@ -143,6 +144,7 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
   onTogglePatternInKnittingProject,
   onOpenAccount,
   onOpenAdmin,
+  adminNetworkAllowed = false,
   onLogout,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -1592,7 +1594,7 @@ export const ProjectLibraryModal: React.FC<ProjectLibraryModalProps> = ({
               <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Password</span>
             </button>
-            {currentUser.role === 'admin' && (
+            {currentUser.role === 'admin' && adminNetworkAllowed && (
               <button
                 type="button"
                 onClick={() => {

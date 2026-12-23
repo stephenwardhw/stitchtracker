@@ -111,6 +111,7 @@ export interface SessionStatus {
   user: AuthUser | null;
   hasAdmin: boolean;
   requiresSetupCode: boolean;
+  adminNetworkAllowed: boolean;
 }
 
 export async function getSessionStatus(): Promise<SessionStatus> {

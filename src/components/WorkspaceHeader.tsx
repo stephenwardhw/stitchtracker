@@ -40,6 +40,7 @@ interface WorkspaceHeaderProps {
   uiScale: number;
   focusMode: boolean;
   isExporting: boolean;
+  adminNetworkAllowed?: boolean;
   onChangeUiScale: (nextScale: number) => void;
   onToggleFocusMode: () => void;
   onOpenProjects?: () => void;
@@ -62,6 +63,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
   uiScale,
   focusMode,
   isExporting,
+  adminNetworkAllowed = false,
   onChangeUiScale,
   onToggleFocusMode,
   onOpenProjects,
@@ -154,7 +156,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
       },
     ];
 
-    if (currentUser.role === 'admin') {
+    if (currentUser.role === 'admin' && adminNetworkAllowed) {
       items.push({
         id: 'admin',
         label: 'Admin',
@@ -174,6 +176,7 @@ export const WorkspaceHeader: React.FC<WorkspaceHeaderProps> = ({
 
     return items;
   }, [
+    adminNetworkAllowed,
     currentUser.role,
     currentUser.username,
     focusMode,

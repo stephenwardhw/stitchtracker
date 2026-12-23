@@ -197,6 +197,7 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [hasAdmin, setHasAdmin] = useState<boolean>(true);
   const [requiresSetupCode, setRequiresSetupCode] = useState<boolean>(false);
+  const [adminNetworkAllowed, setAdminNetworkAllowed] = useState<boolean>(false);
   const [routePath, setRoutePath] = useState<string>(() => window.location.pathname);
   const [projects, setProjects] = useState<PatternProject[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string>('');
@@ -677,6 +678,7 @@ export default function App() {
         if (cancelled) return;
         setHasAdmin(session.hasAdmin);
         setRequiresSetupCode(session.requiresSetupCode);
+        setAdminNetworkAllowed(Boolean(session.adminNetworkAllowed));
         if (session.user) {
           setCurrentUser(session.user);
           applyUserPreferences(session.user);
@@ -2359,6 +2361,7 @@ export default function App() {
           currentUser={currentUser}
           hasAdmin={hasAdmin}
           requiresSetupCode={requiresSetupCode}
+          adminNetworkAllowed={adminNetworkAllowed}
           theme={theme}
           onToggleTheme={() => setTheme((t) => (t === 'light' ? 'dark' : 'light'))}
           onUserUpdated={(updated) => setCurrentUser(updated)}
@@ -2419,6 +2422,7 @@ export default function App() {
           uiScale={uiScale}
           focusMode={focusMode}
           isExporting={isExporting}
+          adminNetworkAllowed={adminNetworkAllowed}
           onChangeUiScale={setUiScale}
           onToggleFocusMode={handleToggleFocusMode}
           onOpenProjects={() => setIsProjectsOpen(true)}
@@ -3062,6 +3066,7 @@ export default function App() {
         }
         onOpenAccount={() => setIsAccountOpen(true)}
         onOpenAdmin={() => void navigateTo('/admin')}
+        adminNetworkAllowed={adminNetworkAllowed}
         onLogout={handleLogout}
       />
 
@@ -3150,6 +3155,7 @@ export default function App() {
         isOpen={isAccountOpen}
         currentUser={currentUser}
         hasAdmin={hasAdmin}
+        adminNetworkAllowed={adminNetworkAllowed}
         uiScale={uiScale}
         onChangeUiScale={setUiScale}
         onOpenPreferences={() => setIsPreferencesOpen(true)}

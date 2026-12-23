@@ -31,6 +31,7 @@ interface AdminDashboardProps {
   currentUser: AuthUser;
   hasAdmin: boolean;
   requiresSetupCode: boolean;
+  adminNetworkAllowed?: boolean;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
   onUserUpdated: (user: AuthUser) => void;
@@ -43,6 +44,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   currentUser,
   hasAdmin,
   requiresSetupCode,
+  adminNetworkAllowed = false,
   theme,
   onToggleTheme,
   onUserUpdated,
@@ -93,7 +95,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [busyUserId, setBusyUserId] = useState<string | null>(null);
 
   const loadDirectory = useCallback(async () => {
-    if (currentUser.role !== 'admin') {
+    if (!adminNetworkAllowed || currentUser.role !== 'admin') {
       setIsLoading(false);
       return;
     }
@@ -108,7 +110,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     } finally {
       setIsLoading(false);
     }
-  }, [currentUser.role]);
+  }, [adminNetworkAllowed, currentUser.role]);
 
   useEffect(() => {
     void loadDirectory();
@@ -351,7 +353,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
       {/* Main Content */}
       <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
-        {currentUser.role !== 'admin' ? (
+        {!adminNetworkAllowed ? (
+          <div className="max-w-lg mx-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 shadow-sm space-y-4">
+            <div className="flex items-center gap-2.5 text-amber-600 dark:text-amber-400">
+              <ShieldAlert className="w-6 h-6 shrink-0" aria-hidden="true" />
+              <h1 className="text-xl font-bold text-slate-900 dark:text-white">
+                Access Restricted
+              </h1>
+            </div>
+            <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+              The Rowline administration area is only available from the local VPN network.
+            </p>
+            <button
+              type="button"
+              onClick={onBackToStudio}
+              className="min-h-[44px] px-4 rounded-xl bg-[#0F5C6E] hover:bg-[#0D4B59] text-white text-sm font-semibold cursor-pointer"
+            >
+              Back to Pattern Studio
+            </button>
+          </div>
+        ) : currentUser.role !== 'admin' ? (
           !hasAdmin ? (
             <div className="max-w-lg mx-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 sm:p-8 shadow-sm space-y-4">
               <div className="flex items-center gap-2.5 text-[#0F5C6E] dark:text-sky-400">

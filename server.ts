@@ -80,6 +80,12 @@ import {
   type UserPatternStateRecord,
   type UserRecord,
 } from './server/store.ts';
+import {
+  getAdminNetworkConfig,
+  guardAdminPageRequest,
+  isRequestAllowedForAdmin,
+  requireAdminNetwork,
+} from './server/adminNetwork.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -963,9 +969,18 @@ function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction): vo
 
 async function createApp() {
   const app = express();
-  app.set('trust proxy', 1);
+  const adminNetConfig = getAdminNetworkConfig();
+  app.set('trust proxy', adminNetConfig.trustProxy);
+  if (adminNetConfig.enabled) {
+    console.log(
+      `[AdminNetwork] /admin restricted to ${adminNetConfig.cidrs.length} allowed IP/CIDR entr${adminNetConfig.cidrs.length === 1 ? 'y' : 'ies'} (TRUST_PROXY=${JSON.stringify(adminNetConfig.trustProxy)})`
+    );
+  } else {
+    console.log('[AdminNetwork] /admin VPN IP restriction disabled via ADMIN_VPN_RESTRICT_ENABLED=false');
+  }
   app.use('/api', express.json({ limit: '36mb' }));
   app.use('/api', requireCsrf);
+  app.use('/api/admin', requireAdminNetwork);
 
   // Health check
   app.get('/api/health', (_req, res) => {
@@ -979,13 +994,14 @@ async function createApp() {
       const { adminCount } = await getAuthStatusCounts();
       const hasAdmin = adminCount > 0;
       const requiresSetupCode = Boolean(process.env.ADMIN_SETUP_CODE?.trim());
+      const adminNetworkAllowed = isRequestAllowedForAdmin(req);
 
       const user = await resolveSessionUser(req, res);
       if (!user) {
-        res.json({ user: null, hasAdmin, requiresSetupCode });
+        res.json({ user: null, hasAdmin, requiresSetupCode, adminNetworkAllowed });
         return;
       }
-      res.json({ user: publicUser(user), hasAdmin, requiresSetupCode });
+      res.json({ user: publicUser(user), hasAdmin, requiresSetupCode, adminNetworkAllowed });
     })
   );
 
@@ -2481,6 +2497,9 @@ async function createApp() {
   });
 
   const httpServer = http.createServer(app);
+
+  // Restrict direct /admin page requests before static or SPA fallback serving
+  app.use(guardAdminPageRequest);
 
   if (IS_PROD) {
     const distDir = path.resolve(process.cwd(), 'dist');

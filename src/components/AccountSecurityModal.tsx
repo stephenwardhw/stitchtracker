@@ -7,6 +7,7 @@ interface AccountSecurityModalProps {
   isOpen: boolean;
   currentUser: AuthUser;
   hasAdmin: boolean;
+  adminNetworkAllowed?: boolean;
   uiScale?: number;
   onChangeUiScale?: (nextScale: number) => void;
   onOpenPreferences?: () => void;
@@ -20,6 +21,7 @@ export const AccountSecurityModal: React.FC<AccountSecurityModalProps> = ({
   isOpen,
   currentUser,
   hasAdmin,
+  adminNetworkAllowed = false,
   uiScale = 1,
   onChangeUiScale,
   onOpenPreferences,
@@ -186,7 +188,7 @@ export const AccountSecurityModal: React.FC<AccountSecurityModalProps> = ({
             </div>
           )}
 
-          {(currentUser.role === 'admin' || !hasAdmin) && (
+          {adminNetworkAllowed && (currentUser.role === 'admin' || !hasAdmin) && (
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/50 p-4 flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <p className="text-xs font-semibold text-slate-900 dark:text-white">
